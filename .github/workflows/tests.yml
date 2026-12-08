@@ -19,14 +19,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
       - name: Smoke test (extract -> apply --dry-run on the bundled deck)
         run: python3 tests/test_smoke.py
       - name: Alt-text engine tests
         run: python3 tests/test_descr_writer.py
       - name: Placement and safety regression tests
         run: python3 tests/test_placement.py
-      - name: Re-run protection (a captioned deck is refused, never captioned twice)
+      - name: Re-run protection (never captioned twice; an edited output is never rebuilt over)
         run: python3 tests/test_rerun.py
+      - name: One placement gate (apply, verify.py and fix_captions.py --verify agree)
+        run: python3 tests/test_gate.py
       - name: Mutation check (each suite must catch the defect it guards)
         run: python3 tests/mutation_check.py

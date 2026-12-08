@@ -12,9 +12,12 @@ It edits ONLY the caption shapes on the named slides. Every other slide, every o
 shape, and the pictures themselves are left byte-for-byte untouched. The original deck
 is backed up to `<deck>.pptx.bak.pptx` before the first write (unless --no-backup).
 
-Each adjusted caption is re-checked against the SAME 2D obstacle model the placer and
-verify.py use (titles, body text, other pictures, other captions, footer, off-slide).
-A correction that would CREATE a defect is refused and reported — unless --force.
+Each moved or resized caption is re-checked with the SAME gate verify.py runs
+(_geometry.caption_gate_defects: text, footer, inside a picture, caption overlap,
+overflow, a band burying a small picture, off-slide). A correction that would CREATE a
+defect is refused and reported, unless --force. --move bottom turns the caption into an
+in-picture band caption (shape renamed captioner_capband_<hash>), so the gate treats it
+as one; moving a band caption out of the picture turns it back into an ordinary caption.
 
 ------------------------------------------------------------------------------
 USAGE — one or more correction groups, each opened by --slide N
@@ -44,12 +47,17 @@ Retext        --text "new caption wording"
   --force          apply even if the result would overlap an obstacle (still reports it).
   --dry-run        report what WOULD change; write nothing.
   --no-backup      skip the .bak.pptx copy.
-  --verify         after saving, run verify.py-equivalent gate on the deck (reports defects).
+  --verify         after saving, run the placement gate on the deck (the same gate as
+                   verify.py; it does not check that every picture has a caption, which
+                   needs the work folder: run verify.py on it for that).
 
-Exit codes: 0 clean · 4 a requested fix would create/leave a placement defect (and
---force was not given, so it was refused) · 2 usage / IO / no matching caption.
+Exit codes: 0 clean · 4 a fix was refused (it would create a placement defect and
+--force was not given) or --verify found a defect · 2 usage / IO / no matching caption.
+
+A later apply_captions.py run in the same work folder will not silently overwrite a deck
+corrected here: it keeps a copy and refuses (exit 7) unless --overwrite-output.
 """
-import sys, os, argparse, shutil, copy
+import sys, os, argparse, shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -115,87 +123,32 @@ def own_picture_rect(slide, cap_hash):
 
 
 # ---------------------------------------------------------------------------
-# Obstacle model — identical population to the placer / verifier
+# The gate — the same function verify.py and apply_captions.py use
 # ---------------------------------------------------------------------------
-def slide_obstacles(slide, slide_h, exclude_caption_shape):
-    """All hard obstacles for a caption on this slide: every text region, every
-    OTHER caption, every picture (except the caption's own), and the footer band.
-    `exclude_caption_shape` is the shape currently being moved (so it doesn't block
-    itself). Pictures the moved caption owns are NOT excluded here — repositioning
-    'below/above' is allowed to sit adjacent to its own picture, handled by caller."""
-    obstacles = list(G.slide_text_obstacle_rects(slide))
-    # other captioner captions (compare underlying XML element — python-pptx
-    # returns a NEW proxy object on every shapes walk, so `is` on the proxy is
-    # unstable; `._element is` is the stable identity for self-exclusion).
-    excl_el = getattr(exclude_caption_shape, '_element', None)
-    for c in caption_shapes(slide):
-        if c['shape']._element is excl_el:
-            continue
-        obstacles.append((c['left'], c['top'],
-                          c['left'] + c['width'], c['top'] + c['height']))
-    # footer band as a full-width vertical obstacle
-    footer_top = G.slide_footer_top(slide, slide_h)
-    if footer_top is not None and footer_top < slide_h:
-        obstacles.append((0, footer_top, slide_h, slide_h))  # (L,T,R,B) full-width-ish
-    return obstacles
-
-
-def all_picture_rects(slide, exclude_hash=None):
-    """(L,T,R,B) for every picture on the slide, optionally excluding the one whose
-    hash matches `exclude_hash` (the caption's own picture)."""
-    import hashlib
-    rects = []
-    for pic in iter_slide_pics(slide):
-        ox, oy, cx, cy = (pic.get('off_x'), pic.get('off_y'),
-                          pic.get('ext_cx'), pic.get('ext_cy'))
-        if None in (ox, oy, cx, cy):
-            continue
-        rid = pic.get('rid')
-        if exclude_hash and rid is not None:
-            try:
-                if hashlib.sha256(resolve_blob(slide, rid)).hexdigest()[:12] == exclude_hash:
-                    continue
-            except Exception:
-                pass
-        rects.append((int(ox), int(oy), int(ox) + int(cx), int(oy) + int(cy)))
-    return rects
-
-
-def rect_off_slide(rect, slide_w, slide_h):
-    l, t, r, b = rect
-    return l < 0 or t < 0 or r > slide_w or b > slide_h
-
-
-def defects_for(rect, slide, slide_w, slide_h, exclude_shape, own_hash):
-    """List of human-readable defect strings if `rect` (L,T,R,B) is placed on slide.
-    Empty list == clean. Mirrors verify.py's pattern set."""
-    problems = []
-    if rect_off_slide(rect, slide_w, slide_h):
-        problems.append('off-slide')
-    text_obs = list(G.slide_text_obstacle_rects(slide))
-    if not G.clear_all_obstacles_2d(rect, text_obs):
-        problems.append('text-overlap')
-    cap_obs = []
+def defects_for(rect, slide, slide_w, slide_h, exclude_shape, name, text, font_pt, bg_hashes):
+    """Gate pattern names if a caption named `name` sat at `rect` (L,T,R,B) on this slide.
+    Empty list == clean. `exclude_shape` is the caption being changed, so it does not
+    count as an obstacle to itself."""
     excl_el = getattr(exclude_shape, '_element', None)
-    for c in caption_shapes(slide):
-        if c['shape']._element is excl_el:
-            continue
-        cap_obs.append((c['left'], c['top'], c['left'] + c['width'], c['top'] + c['height']))
-    if not G.clear_all_obstacles_2d(rect, cap_obs):
-        problems.append('caption-caption-overlap')
-    # other pictures (own picture excluded — a caption may sit adjacent to its own)
-    other_pics = all_picture_rects(slide, exclude_hash=own_hash)
-    for p in other_pics:
-        ia = G.rect_intersect_area((rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]),
-                                   (p[0], p[1], p[2] - p[0], p[3] - p[1]))
-        cap_area = max(1, (rect[2] - rect[0]) * (rect[3] - rect[1]))
-        if ia > 0.5 * cap_area:
-            problems.append('inside-other-picture')
-            break
-    footer_top = G.slide_footer_top(slide, slide_h)
-    if footer_top is not None and rect[3] > footer_top:
-        problems.append('footer-intrusion')
-    return problems
+    others = [c['rect'] for c in G.slide_caption_shapes(slide)
+              if c['shape']._element is not excl_el]
+    pics = [r for _h, r in G.slide_picture_rects(slide, bg_hashes)]
+    letters = G.caption_gate_defects(
+        rect, name, text, font_pt, G.slide_text_obstacle_rects(slide),
+        G.slide_footer_top(slide, slide_h, exclude_caption_shapes=True),
+        pics, others, slide_w, slide_h)
+    return [G.PATTERN_NAMES[x] for x in letters]
+
+
+def _font_pt(shape):
+    try:
+        for para in shape.text_frame.paragraphs:
+            for run in para.runs:
+                if run.font.size is not None:
+                    return run.font.size.pt
+    except Exception:
+        pass
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +185,7 @@ def candidate_rect_for_move(cap, pic_rect, direction, gap=50000):
     return None
 
 
-def apply_correction(slide, cap, g, slide_w, slide_h, force, dry):
+def apply_correction(slide, cap, g, slide_w, slide_h, force, dry, bg_hashes=()):
     """Apply one correction group `g` (argparse Namespace) to one caption `cap`.
     Returns (changed: bool, messages: list[str], defect_after: list[str])."""
     sh = cap['shape']
@@ -277,13 +230,29 @@ def apply_correction(slide, cap, g, slide_w, slide_h, force, dry):
 
     new_rect = (L, T, L + W, T + H)
 
-    # --- restyle / retext: these don't move the box; validate geometry only if it changed ---
-    geometry_changed = (L, T, W, H) != (cap['left'], cap['top'], cap['width'], cap['height'])
-    defect_after = defects_for(new_rect, slide, slide_w, slide_h, sh, cap['hash']) \
-        if geometry_changed else []
+    # --move bottom makes this an in-picture band caption; moving out makes it ordinary again.
+    new_name = cap['name']
+    if g.move == 'bottom':
+        new_name = BAND_PREFIX + cap['hash']
+    elif g.move in ('below', 'above', 'left', 'right') and cap['is_band']:
+        new_name = CAPTION_PREFIX + cap['hash']
 
-    if geometry_changed and defect_after and not force:
-        msgs.append(f"REFUSED geometry change — would create: {', '.join(defect_after)} "
+    # Re-run the gate whenever something it reads changes: position, size, kind, text, font.
+    try:
+        cur_text = sh.text_frame.text
+    except Exception:
+        cur_text = ''
+    new_text = g.text if g.text is not None else cur_text
+    new_font = g.font_size if g.font_size is not None else _font_pt(sh)
+    geometry_changed = (L, T, W, H) != (cap['left'], cap['top'], cap['width'], cap['height'])
+    gate_inputs_changed = (geometry_changed or new_name != cap['name']
+                           or g.text is not None or g.font_size is not None)
+    defect_after = (defects_for(new_rect, slide, slide_w, slide_h, sh, new_name,
+                                new_text, new_font, bg_hashes)
+                    if gate_inputs_changed else [])
+
+    if defect_after and not force:
+        msgs.append(f"REFUSED — would create: {', '.join(defect_after)} "
                     f"(use --force to apply anyway)")
         return (False, msgs, defect_after)
 
@@ -295,13 +264,16 @@ def apply_correction(slide, cap, g, slide_w, slide_h, force, dry):
     # commit geometry
     if geometry_changed:
         sh.left, sh.top, sh.width, sh.height = Emu(L), Emu(T), Emu(W), Emu(H)
-        if defect_after and force:
-            msgs.append(f"FORCED despite: {', '.join(defect_after)}")
+    if new_name != cap['name']:
+        sh._element.nvSpPr.cNvPr.set('name', new_name)
+        msgs.append(f"renamed {cap['name']} -> {new_name}")
+    if defect_after and force:
+        msgs.append(f"FORCED despite: {', '.join(defect_after)}")
 
     # commit style / text
     changed_style = _apply_style_text(sh, g, msgs)
 
-    return (geometry_changed or changed_style, msgs, defect_after)
+    return (geometry_changed or new_name != cap['name'] or changed_style, msgs, defect_after)
 
 
 def _has_style_change(g):
@@ -470,15 +442,17 @@ def main():
     slides = list(prs.slides)
     n_slides = len(slides)
 
+    bg_hashes = G.repeated_background_hashes(prs)
     any_change = False
-    any_refused = False
+    any_refused = False      # a fix refused by the gate -> exit 4
+    any_unmatched = False    # a slide out of range or no matching caption -> exit 2
     print(f"Deck: {deck}  ({n_slides} slides)")
     print(f"Mode: {'DRY-RUN (no write)' if gopts.dry_run else 'EDIT IN PLACE'}"
           f"{'  [--force]' if gopts.force else ''}\n")
 
     for g in groups:
         if g.slide < 1 or g.slide > n_slides:
-            print(f"slide {g.slide}: OUT OF RANGE (1..{n_slides}) — skipped"); any_refused = True
+            print(f"slide {g.slide}: OUT OF RANGE (1..{n_slides}) — skipped"); any_unmatched = True
             continue
         slide = slides[g.slide - 1]
         caps = caption_shapes(slide)
@@ -491,14 +465,14 @@ def main():
             print(f"slide {g.slide}: no matching captioner caption "
                   f"({'hash=' + g.hash + ' ' if g.hash else ''}"
                   f"{'which=' + str(g.which) if g.which is not None else 'any'}) — nothing to fix")
-            any_refused = True
+            any_unmatched = True
             continue
         for c in caps:
             label = f"slide {g.slide} [{c['name']}]"
             try:
                 changed, msgs, defect = apply_correction(
                     slide, c, g, prs.slide_width, prs.slide_height,
-                    force=gopts.force, dry=gopts.dry_run)
+                    force=gopts.force, dry=gopts.dry_run, bg_hashes=bg_hashes)
             except Exception as e:
                 print(f"  {label}: ERROR {e}"); any_refused = True; continue
             tag = 'CHANGED' if changed else ('REFUSED' if defect else 'no-op')
@@ -535,24 +509,21 @@ def main():
             sys.exit(4)
         print("\nVERIFY: clean — no caption placement defects.")
 
-    sys.exit(4 if (any_refused and not gopts.force) else 0)
+    if any_refused and not gopts.force:
+        sys.exit(4)
+    sys.exit(2 if any_unmatched else 0)
 
 
 def run_inline_verify(deck):
-    """Lightweight re-scan of the saved deck for the same defect classes, slide by
-    slide. Returns a list of 'slide N: <defect>' strings (empty == clean)."""
+    """Run the placement gate (the same one verify.py runs) on every caption of the
+    saved deck. Returns 'slide N [name]: <defect>' strings; empty == clean."""
     out = []
     prs = Presentation(deck)
-    sw, sh_ = prs.slide_width, prs.slide_height
+    bg = G.repeated_background_hashes(prs)
     for idx, slide in enumerate(prs.slides, 1):
-        for c in caption_shapes(slide):
-            rect = (c['left'], c['top'], c['left'] + c['width'], c['top'] + c['height'])
-            d = defects_for(rect, slide, sw, sh_, c['shape'], c['hash'])
-            # band captions intentionally sit in their own picture; suppress that one class
-            if c['is_band']:
-                d = [x for x in d if x not in ('inside-other-picture',)]
-            for x in d:
-                out.append(f"slide {idx} [{c['name']}]: {x}")
+        for c, letters in G.slide_gate_defects(slide, prs.slide_width, prs.slide_height, bg):
+            for x in letters:
+                out.append(f"slide {idx} [{c['name']}]: {G.PATTERN_NAMES[x]}")
     return out
 
 

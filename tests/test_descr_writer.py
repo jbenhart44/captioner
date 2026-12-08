@@ -7,7 +7,9 @@ Covers: the pure decide_descr() decision table, prefix-strip, the narrow
 autogen pattern list, decorative-marking XML round-trip (spike-2 verified
 element), end-to-end apply (authored / preserved / decorative), idempotent
 re-run via the oracle, hand-edit preservation, --replace-autogen-descr,
---descr-only, and the verify.py --descr coverage gate exit code.
+--descr-only followed by verify.py (v0.6.0), auto-generated alt-text not
+counted as covered (v0.6.0), a picture repeated on many slides still getting
+alt-text (v0.6.0), and the verify.py --descr coverage gate exit code.
 """
 import io
 import json
@@ -77,9 +79,9 @@ def test_decide_descr_matrix():
     # pre-existing unknown provenance -> preserved by default
     assert D('Hand authored text', None, False, 'a cup.', False) == \
         ('descr-preserved-pre-existing', None)
-    # ... even when it LOOKS autogen, without the flag
+    # ... even when it LOOKS autogen, without the flag (kept, but reported apart)
     assert D('image.png', None, False, 'a cup.', False) == \
-        ('descr-preserved-pre-existing', None)
+        ('descr-preserved-autogen', None)
     # autogen + flag -> replaced; non-autogen + flag -> still preserved
     assert D('image.png', None, False, 'a cup.', False, replace_autogen=True) == \
         ('descr-replaced-autogen', 'a cup.')
@@ -265,10 +267,10 @@ def test_replace_autogen_flag():
         caps = {_h(PNG_RED): 'Photo: whiteboard sketch.',
                 _h(PNG_GREEN): 'Photo: green square artwork.'}
         work, deck = _make_work(tmp, deck_path, caps)
-        # default: BOTH preserved
+        # default: BOTH kept; the autogen one is reported apart
         _apply(work)
         acts = _audit_actions(work, deck)
-        assert acts[_h(PNG_RED)] == 'descr-preserved-pre-existing'
+        assert acts[_h(PNG_RED)] == 'descr-preserved-autogen'
         assert acts[_h(PNG_GREEN)] == 'descr-preserved-pre-existing'
         # flag on: only the autogen one replaced
         _apply(work, '--replace-autogen-descr')
@@ -296,7 +298,14 @@ def test_descr_only_mode():
         out, xml = _saved_slide_xml(work, deck)
         assert 'descr="coffee mug on red background."' in xml
         assert 'captioner_caption_' not in xml, 'descr-only must add NO text boxes'
-        print('  --descr-only OK')
+        # v0.6.0 (review Fix 1): the alt-text-only path must pass its own gate, with
+        # or without --descr: no visible caption is not a missing caption here.
+        for extra in (['--descr'], []):
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'verify.py'), work, *extra],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, f'verify {extra} after --descr-only rc={r.returncode}\n{r.stdout}'
+            assert 'MISSING=0' in r.stdout and 'text-miss=0' in r.stdout, r.stdout
+        print('  --descr-only then verify.py (exit 0) OK')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -338,7 +347,7 @@ def test_verify_descr_gate():
         _apply(work)
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'verify.py'),
                             work, '--descr'], capture_output=True, text=True)
-        assert 'authored=1' in r.stdout and 'preserved-pre-existing' in r.stdout
+        assert 'authored=1' in r.stdout and 'kept=1' in r.stdout, r.stdout
         assert 'MISSING=0' in r.stdout
         assert r.returncode == 0, f'verify rc={r.returncode}\n{r.stdout}'
         # remove one descr -> gate must exit 6
@@ -356,6 +365,64 @@ def test_verify_descr_gate():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_autogen_descr_not_counted_as_covered():
+    """v0.6.0 (review Fix 2). A file name kept as alt-text is not a description: the
+    apply summary reports it apart, and verify --descr does not count it as covered."""
+    tmp = tempfile.mkdtemp(prefix='descr_t7_')
+    try:
+        deck_path = os.path.join(tmp, 'deckF.pptx')
+        _build_deck(deck_path, [(PNG_RED, 'red.png')])
+        caps = {_h(PNG_RED): 'Photo: coffee mug on red background.'}
+        work, deck = _make_work(tmp, deck_path, caps)
+        out = _apply(work)
+        assert 'looks auto-generated' in out, out
+        verify = [sys.executable, os.path.join(SCRIPTS, 'verify.py'), work, '--descr']
+        r = subprocess.run(verify, capture_output=True, text=True)
+        assert r.returncode == 6, f'expected 6 with file-name alt-text kept, got {r.returncode}\n{r.stdout}'
+        assert 'AUTO-GENERATED=1' in r.stdout, r.stdout
+        _apply(work, '--replace-autogen-descr')
+        r2 = subprocess.run(verify, capture_output=True, text=True)
+        assert r2.returncode == 0, f'expected 0 after --replace-autogen-descr, got {r2.returncode}\n{r2.stdout}'
+        assert 'authored=1' in r2.stdout and 'AUTO-GENERATED=0' in r2.stdout, r2.stdout
+        print('  file-name alt-text not counted as covered (6), replaced with the flag (0) OK')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_repeated_picture_still_gets_alt_text():
+    """v0.6.0 (review Fix 9). A picture on 4+ slides gets no visible caption (template
+    clutter), but appearing often is not a reason to hide it from a screen reader."""
+    tmp = tempfile.mkdtemp(prefix='descr_t8_')
+    try:
+        deck_path = os.path.join(tmp, 'deckG.pptx')
+        prs = Presentation()
+        for _ in range(4):
+            slide = prs.slides.add_slide(prs.slide_layouts[6])
+            shp = slide.shapes.add_picture(io.BytesIO(PNG_GREEN), Inches(1), Inches(1),
+                                           Inches(3), Inches(2))
+            del shp._element.nvPicPr.cNvPr.attrib['descr']
+        prs.save(deck_path)
+        caps = {_h(PNG_GREEN): 'Diagram: the course loop, from question to feedback.'}
+        # the real extract step, so the manifest lists the picture on all four slides
+        work = os.path.join(tmp, 'work')
+        subprocess.run([sys.executable, os.path.join(SCRIPTS, 'extract_images.py'), deck_path,
+                        work, '--no-context-prompt'], capture_output=True, text=True, check=True)
+        deck = 'deckG'
+        with open(os.path.join(work, 'captions.json'), 'w') as f:
+            json.dump({f'{deck}/{h}.png': c for h, c in caps.items()}, f)
+        _apply(work)
+        out = os.path.join(work, 'captioned_decks', f'{deck}_captioned.pptx')
+        with zipfile.ZipFile(out) as z:
+            xmls = [z.read(f'ppt/slides/slide{i}.xml').decode('utf-8') for i in range(1, 5)]
+        assert all('descr="the course loop, from question to feedback."' in x for x in xmls), \
+            'every copy of a repeated picture must get alt-text'
+        assert not any(DECOR_EXT_URI in x for x in xmls), 'a repeated picture is not decorative'
+        assert not any('captioner_caption_' in x for x in xmls), 'still no visible caption'
+        print('  repeated picture: alt-text on all 4 copies, no visible caption OK')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     print('descr-writer tests:')
     test_decide_descr_matrix()
@@ -367,4 +434,6 @@ if __name__ == '__main__':
     test_descr_only_mode()
     test_preexisting_decorative_mark_respected()
     test_verify_descr_gate()
+    test_autogen_descr_not_counted_as_covered()
+    test_repeated_picture_still_gets_alt_text()
     print('ALL DESCR TESTS PASSED')

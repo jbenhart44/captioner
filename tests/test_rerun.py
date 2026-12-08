@@ -11,6 +11,9 @@ again on its own output:
      shapes as after the first run (replaced, not duplicated)
   4. --update-existing also strips in-picture band captions (captioner_capband_), which the bundled
      deck does not produce, so this one is a unit check on an in-memory slide
+  5. (v0.6.0, review Fix 5) a re-run in the SAME work folder after the output was edited by hand
+     refuses (exit 7), leaves the edited output alone and keeps a copy; --overwrite-output then
+     rebuilds it and the copy stays. An unedited re-run still just works (positive control).
 
 Deterministic, no vision call: captions come from the committed examples/sample_captions.json.
 Run:  python3 tests/test_rerun.py     (exit 0 = all pass, 1 = a failure)
@@ -49,6 +52,11 @@ def captioner_shapes(path: Path) -> int:
     return n
 
 
+def deck_text(path: Path) -> str:
+    return " ".join(sh.text_frame.text for slide in Presentation(str(path)).slides
+                    for sh in slide.shapes if sh.has_text_frame)
+
+
 def extract(deck: Path, work: Path):
     subprocess.run([sys.executable, str(REPO / "scripts" / "extract_images.py"), str(deck), str(work)],
                    check=True, capture_output=True, text=True)
@@ -56,7 +64,7 @@ def extract(deck: Path, work: Path):
 
 def apply(work: Path, *flags):
     return subprocess.run([sys.executable, str(REPO / "scripts" / "apply_captions.py"), str(work),
-                           "--no-spellcheck", *flags], capture_output=True, text=True)
+                           *flags], capture_output=True, text=True)
 
 
 def captions_for(deck_name: str) -> dict:
@@ -95,6 +103,27 @@ def main() -> int:
         n3 = captioner_shapes(out2) if out2.exists() else -1
         check("with --update-existing the re-run succeeds", r3.returncode == 0 and out2.exists())
         check("with --update-existing captions are replaced, not duplicated", n3 == n1)
+
+        # 5. an edited output is never silently rebuilt over
+        r5a = apply(w1)
+        check("an unedited re-run in the same work folder succeeds (positive control)",
+              r5a.returncode == 0 and not list((w1 / "captioned_decks").glob("*.edited-*.pptx")))
+        prs = Presentation(str(out1))
+        for slide in prs.slides:
+            for sh in slide.shapes:
+                if (sh.name or "").startswith("captioner_caption_"):
+                    sh.text_frame.paragraphs[0].runs[0].text = "Illustration: EDITED BY A PERSON."
+        prs.save(str(out1))
+        r5b = apply(w1)
+        kept = list((w1 / "captioned_decks").glob("*.edited-*.pptx"))
+        check("an edited output is refused (exit 7)", r5b.returncode == 7)
+        check("the refusal names --overwrite-output", "--overwrite-output" in r5b.stdout)
+        check("the edited output is left as it was", "EDITED BY A PERSON" in deck_text(out1))
+        check("a copy of the edited output is kept", len(kept) == 1 and "EDITED BY A PERSON" in deck_text(kept[0]))
+        r5c = apply(w1, "--overwrite-output")
+        check("--overwrite-output rebuilds from the source", r5c.returncode == 0
+              and "EDITED BY A PERSON" not in deck_text(out1))
+        check("the kept copy survives the rebuild", all(k.exists() for k in kept))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -106,18 +135,10 @@ def main() -> int:
         tb.text_frame.text = "text"
         tb.name = name
     check("a band caption counts as a captioner shape", ac.count_captioner_shapes(prs) == 2)
-    removed, _ = ac.remove_previous_caption_shapes(slide)
+    removed = ac.remove_previous_caption_shapes(slide)
     left = [sh.name for sh in slide.shapes]
     check("--update-existing strips band captions as well as ordinary ones",
           removed == 2 and left == ["a person's text box"])
-
-    prs = Presentation()
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    tb = slide.shapes.add_textbox(Emu(100000), Emu(100000), Emu(2000000), Emu(300000))
-    tb.text_frame.text = "Photo: edited by a person."
-    tb.name = "captioner_capband_abc123def456"
-    removed, kept = ac.remove_previous_caption_shapes(slide, oracle={"abc123def456": "Photo: the original."})
-    check("a band caption a person edited is kept", removed == 0 and kept == 1 and len(slide.shapes) == 1)
 
     print(f"test_rerun: {len(FAILS)} failed" if FAILS else "test_rerun: all passed")
     return 1 if FAILS else 0

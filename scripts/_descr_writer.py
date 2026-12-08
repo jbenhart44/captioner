@@ -197,8 +197,8 @@ def decide_descr(current, oracle_val, decorative, alt_text, already_marked,
     Inputs:
       current       existing descr on the LIVE element ('' if none)
       oracle_val    what captioner last wrote for this image hash (None = never)
-      decorative    True if the decorative signals fire ([decorative] vision
-                    caption or repeated-background hash)
+      decorative    True if the decorative signals fire (a [decorative] vision
+                    caption, or PowerPoint's decorative mark already present)
       alt_text      derived descr text to write (None if no caption available)
       already_marked  True if the decorative extension is already present
       replace_autogen  --replace-autogen-descr flag
@@ -236,11 +236,15 @@ def decide_descr(current, oracle_val, decorative, alt_text, already_marked,
             return 'descr-unchanged', None
         return 'descr-updated', alt_text
     # Pre-existing descr of unknown provenance (no oracle entry).
-    if replace_autogen and is_autogen_descr(cur):
-        if decorative:
-            return 'descr-decorative-replaced-autogen', DECORATIVE_MARK
-        if alt_text:
-            return 'descr-replaced-autogen', alt_text
+    if is_autogen_descr(cur):
+        if replace_autogen:
+            if decorative:
+                return 'descr-decorative-replaced-autogen', DECORATIVE_MARK
+            if alt_text:
+                return 'descr-replaced-autogen', alt_text
+        # Kept, but reported apart from real alt-text (v0.6.0): a file name read aloud
+        # is not a description, and verify.py --descr does not count it as covered.
+        return 'descr-preserved-autogen', None
     return 'descr-preserved-pre-existing', None
 
 
@@ -300,7 +304,7 @@ def write_descr_audit(audit_dir, deck, rows, dry_run=False):
     if not rows:
         return None
     p = descr_audit_path(audit_dir, deck, dry_run=dry_run)
-    with open(p, 'w', newline='') as f:
+    with open(p, 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=DESCR_AUDIT_FIELDS, extrasaction='ignore')
         w.writeheader()
         for r in rows:

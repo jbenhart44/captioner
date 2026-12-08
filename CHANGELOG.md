@@ -4,6 +4,70 @@ All notable changes to captioner are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-07
+
+Fixes from an independent review of the whole tool. Exit codes and two defaults change, so this is
+a minor release.
+
+### Fixed
+
+- **The alt-text-only path failed its own gate.** `apply_captions.py --descr-only` then
+  `verify.py --descr` exited 5 and reported every picture as a missing caption. An alt-text-only run
+  now writes a `skipped-descr-only` audit row per picture; `verify.py` treats those as intended and
+  checks alt-text for that deck automatically, even without `--descr`.
+- **File-name alt-text counted as covered.** Alt-text such as `red.png` (python-pptx and many tools
+  write the file name) or Office's "Description automatically generated" was kept and passed the
+  gate, so a run on such a deck authored nothing. It is now kept as `descr-preserved-autogen`,
+  reported on its own line with a pointer to `--replace-autogen-descr`, and `verify.py --descr` does
+  not count it as covered (exit 6). SKILL.md Step 1b now recommends the flag.
+- **SKILL.md ran its scripts from a path an installed user does not have**
+  (`$CLAUDE_PROJECT_DIR/.claude/skills/captioner`). Every command now uses `${CLAUDE_SKILL_DIR}`.
+- **Deleting the download removed the skill.** The README said the unzipped folder could be deleted,
+  but `install.sh` symlinked to it. The installer now copies a release download and links only a git
+  checkout, and says which it did.
+- **A re-run silently lost hand edits and `fix_captions.py` corrections**, although the docs
+  promised they were kept. A re-run rebuilds the output from the source deck. If the output changed
+  after captioner wrote it, apply now keeps a dated copy (`<deck>_captioned.edited-<time>.pptx`),
+  writes nothing, and exits 7; `--overwrite-output` rebuilds anyway. The visible-caption "edit-aware"
+  code that no documented flow reached is removed, and the docs no longer promise it.
+- **`verify.py` and `fix_captions.py --verify` disagreed.** Each script had its own copy of the defect
+  rules. There is now one gate, `_geometry.caption_gate_defects`, used by both and by apply just
+  before it writes a caption (at the font size it writes, so a large `--font-size` can no longer
+  produce a caption verify fails). Caption presence is checked by the image hash in the shape name,
+  so a `--text` correction counts as edited, not missing. `--move bottom` renames the caption to a
+  band caption (and moving out renames it back). "No matching caption" now exits 2, as documented.
+  The gate adds an off-slide pattern, S.
+- **The printed counts and `coverage_report.csv` undercounted placed captions.** `inside-bottom`,
+  `side-right` and `side-left` were not counted, `flagged-self-check-overflow` was missing from the
+  gaps, and a dry-run no-slot row was counted as placed. One function (`tally_actions`) now feeds
+  every count.
+- **A picture repeated on four or more slides was marked decorative for screen readers.**
+  Repetition still suppresses the visible caption, but no longer the alt-text.
+- **Docs contradicted the code** (action names never emitted, placement order, test counts, update
+  steps, the `_captioned` warning naming the wrong file). README and SKILL.md were checked against
+  the code and `--help`.
+- **Install assumed bare `pip`.** The README now separates download, install and packages, uses
+  `python3 -m pip`, covers `externally-managed-environment`, and says Windows is untested.
+- CSV and JSON files are written and read as UTF-8 on every platform.
+
+### Changed
+
+- **Spell-check and date/template QC are off by default.** Pass `--spellcheck` or `--dateqc`.
+  `pyspellchecker` is now optional. `--quick`, `--no-spellcheck` and `--no-dateqc` are still
+  accepted and do nothing. The course-specific known-misspelling list is now empty.
+- SKILL.md is about half its former size; version history lives here only. README defers to the one
+  flag table in SKILL.md.
+- About 370 lines of unreachable code removed from `apply_captions.py`, `_geometry.py` and
+  `fix_captions.py` (functions with no caller anywhere in the repository).
+
+### Added
+
+- `tests/test_gate.py` (13 checks): apply, verify.py and `fix_captions.py --verify` agree, on the
+  bundled deck.
+- New checks in `test_descr_writer.py`, `test_placement.py` and `test_rerun.py` for each fix above;
+  `mutation_check.py` now injects 14 defects (8 new; the retired hand-edit mutant removed) and all
+  are caught. CI runs `test_gate.py` too.
+
 ## [0.5.0] - 2026-10-19
 
 ### Changed
@@ -226,7 +290,7 @@ Placement-quality release. Five real-deck failure patterns surfaced by user revi
 ### Fixed
 
 - **Body / subtitle overlap (Pattern A)** — caption placement now considers BODY, SUBTITLE, CONTENT, OBJECT placeholders with visible text as obstacles, not just TITLE/CENTER_TITLE. The Fix-A obstacle filter is unified with the title check via `_clear_all_obstacles(c_top, c_h, obstacles)` so future obstacle classes plug in cleanly.
-- **Footer abutment (Pattern B)** — new `FOOTER_CLEARANCE_EMU` constant (default 91 440 EMU ≈ 0.10 in) reserves a visible gap between the caption bottom and the master/layout footer band. Configurable via the new `--footer-clearance-emu` CLI flag. The constant is applied to all four uses of `footer_limit` in the placement block (the v0.2.0 patch missed one site, which caused caption-top regression on full-bleed pictures).
+- **Footer abutment (Pattern B)** — new `FOOTER_CLEARANCE_EMU` constant (default 91 440 EMU ≈ 0.10 in) reserves a visible gap between the caption bottom and the master/layout footer band. (This entry once named a `--footer-clearance-emu` CLI flag; no such flag shipped. The value is the constant in `_geometry.py`.) The constant is applied to all four uses of `footer_limit` in the placement block (the v0.2.0 patch missed one site, which caused caption-top regression on full-bleed pictures).
 - **Full-bleed picture overlay (Pattern C)** — replaces the area-ratio heuristic with deterministic no-clean-slot detection: if the picture leaves no room above OR in the clean-below band, the caption is **skipped** and a `overlay-fullbleed` audit row is emitted with the picture's slide-clamped visible-coverage for human review. No magic threshold; no silent overlay on the picture body.
 - **Caption text overflow on narrow pictures (Pattern D)** — caption box now widens (up to slide width) to fit the caption text in ≤2 lines. Never truncates the caption (truncation would diverge the displayed text from the accessibility metadata). Widening events surface as informational audit rows.
 - **Caption–caption overlap on multi-picture slides (Pattern E)** — placement tracks previously placed captions on the same slide and rejects candidate positions that would collide. When no clean slot exists, the second caption is **skipped** with an explicit `flagged-no-slot` audit row (never a silent fallback). Includes a horizontal-nudge attempt when only a single nearby caption is in the way.
@@ -244,7 +308,7 @@ Placement-quality release. Five real-deck failure patterns surfaced by user revi
 
 ### Known limits
 
-- The `EMU_PER_CHAR_DEFAULT = 114 000` heuristic for caption-text overflow detection is conservative for 10 pt italic Calibri but unvalidated across other fonts. Override via `--chars-per-emu` if your captions use a wider face. Long unbreakable tokens (URLs, compound proper nouns) can still overflow even with widening.
+- The `EMU_PER_CHAR_DEFAULT = 114 000` heuristic for caption-text overflow detection is conservative for 10 pt italic Calibri but unvalidated across other fonts. (This entry once named a `--chars-per-emu` override; no such flag shipped. The value is the constant in `_geometry.py`.) Long unbreakable tokens (URLs, compound proper nouns) can still overflow even with widening.
 - Vertical-only obstacle checking is the v0.2.1 contract — a narrow centered subtitle plus a right-side caption may trigger false-positive avoidance. 2D box-intersection is on the roadmap for a future release.
 
 ## [0.2.0] - 2026-05-19
@@ -333,6 +397,10 @@ captions over 32 PowerPoint decks.
   workflow for WCAG 2.1 AA conformance.
 - `.ppt` legacy format is not supported (python-pptx handles `.pptx` only).
 
+[0.6.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.0
+[0.5.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.5.0
+[0.4.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.4.0
+[0.3.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.3.0
 [0.2.5]: https://github.com/jbenhart44/captioner/releases/tag/v0.2.5
 [0.2.4]: https://github.com/jbenhart44/captioner/releases/tag/v0.2.4
 [0.2.3]: https://github.com/jbenhart44/captioner/releases/tag/v0.2.3

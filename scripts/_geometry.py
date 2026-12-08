@@ -1,21 +1,20 @@
-"""Shared geometry helpers for the captioner placement and audit pipelines.
+"""Shared geometry for captioner: placement helpers and the one placement gate.
 
-Imported by apply_captions.py, audit_caption_placement.py, and verify.py so
-all three agree on slide-band thresholds, footer clearance, and obstacle-rect
-semantics. Keeping these constants/functions in one place prevents drift —
-which previously caused audit-vs-apply geometric mismatches.
+Imported by apply_captions.py, verify.py and fix_captions.py so all three agree on
+footer clearance, obstacle rects and what counts as a defect.
 
-v0.2.2 adds true 2D box-intersection obstacle checking (`clear_all_obstacles_2d`
-+ `slide_body_obstacle_rects`): a caption is only "blocked" by an obstacle when
-it overlaps in BOTH axes. This fixes two v0.2.1 defects: (1) vertical-only
-checks falsely blocked captions that were horizontally clear of a narrow
-title/body placeholder (forcing bad fallbacks), and (2) caption-caption
-avoidance was silently disabled because placed-caption rects (l,t,w,h) were
-misread as (L,T,R,B). The legacy vertical-only helpers (`_clear_all_obstacles`,
-`_voverlap`, `slide_body_obstacle_bands`) are retained for back-compat.
+`caption_gate_defects` is the gate. verify.py and `fix_captions.py --verify` run it
+on every caption, and apply_captions.py runs it on each caption just before writing
+it, so a caption apply writes always passes verify. apply's placement search adds
+its own, stricter tolerances on top; those decide WHERE a caption goes, the gate
+decides whether a placed caption is a defect.
+
+Obstacle tests are 2D (`clear_all_obstacles_2d`): a caption is blocked only when it
+overlaps an obstacle in both axes.
 """
-import os
+import hashlib
 from pptx.enum.shapes import PP_PLACEHOLDER
+from _oxml_pics import iter_slide_pics, resolve_blob
 
 # ---------------------------------------------------------------------------
 # Geometry constants — single source of truth for all three pipelines.
@@ -91,90 +90,6 @@ def slide_footer_top(slide, slide_h, exclude_caption_shapes=True):
             except Exception:
                 continue
     return max(0, limit)
-
-
-# ---------------------------------------------------------------------------
-# Title obstacle: caption must not visually overlap a slide title.
-# ---------------------------------------------------------------------------
-def slide_title_rect(slide):
-    """Bounding rect (L, T, R, B) EMU enclosing every TITLE/CENTER_TITLE
-    placeholder with visible text, wherever positioned. None if no titled text."""
-    L = T = R = B = None
-    for sh in slide.shapes:
-        if (sh.name or '').startswith(CAPTION_NAME_PREFIXES):
-            continue
-        try:
-            pf = sh.placeholder_format
-            if pf is None or pf.type not in TITLE_TYPES:
-                continue
-            if not (getattr(sh, 'has_text_frame', False)
-                    and sh.text_frame.text.strip()):
-                continue
-            if None in (sh.left, sh.top, sh.width, sh.height):
-                continue
-            l, t = int(sh.left), int(sh.top)
-            r, b = l + int(sh.width), t + int(sh.height)
-            L = l if L is None else min(L, l)
-            T = t if T is None else min(T, t)
-            R = r if R is None else max(R, r)
-            B = b if B is None else max(B, b)
-        except Exception:
-            continue
-    return None if L is None else (L, T, R, B)
-
-
-# ---------------------------------------------------------------------------
-# Body obstacles: SUBTITLE/BODY/OBJECT placeholders with non-empty text.
-# Returns vertical-band tuples (y_top, y_bottom). Vertical-only is the
-# v0.2.1 contract — v0.3.0 may upgrade to 2D rects.
-# ---------------------------------------------------------------------------
-def slide_body_obstacle_bands(slide):
-    """List of (y_top, y_bottom) for every body-type placeholder with visible
-    text on this slide. Used by the placement obstacle filter. Vertical-only
-    semantics (consistent with _voverlap)."""
-    bands = []
-    for sh in slide.shapes:
-        if (sh.name or '').startswith(CAPTION_NAME_PREFIXES):
-            continue
-        try:
-            pf = sh.placeholder_format
-            if pf is None or pf.type not in BODY_TYPES:
-                continue
-            if not (getattr(sh, 'has_text_frame', False)
-                    and sh.text_frame.text.strip()):
-                continue
-            if sh.top is None or sh.height is None:
-                continue
-            bands.append((int(sh.top), int(sh.top) + int(sh.height)))
-        except Exception:
-            continue
-    return bands
-
-
-def slide_body_obstacle_rects(slide):
-    """List of (L, T, R, B) EMU rects for every body-type placeholder with
-    visible text on this slide. The 2D successor to slide_body_obstacle_bands
-    — carries horizontal extent so clear_all_obstacles_2d can tell a narrow
-    centered subtitle apart from a right-side caption that doesn't touch it.
-    """
-    rects = []
-    for sh in slide.shapes:
-        if (sh.name or '').startswith(CAPTION_NAME_PREFIXES):
-            continue
-        try:
-            pf = sh.placeholder_format
-            if pf is None or pf.type not in BODY_TYPES:
-                continue
-            if not (getattr(sh, 'has_text_frame', False)
-                    and sh.text_frame.text.strip()):
-                continue
-            if None in (sh.left, sh.top, sh.width, sh.height):
-                continue
-            l, t = int(sh.left), int(sh.top)
-            rects.append((l, t, l + int(sh.width), t + int(sh.height)))
-        except Exception:
-            continue
-    return rects
 
 
 def _visible_text_rect(sh):
@@ -279,33 +194,6 @@ def _voverlap_band(c_top, c_h, y_top, y_bottom, frac=0.15):
         return False
     iy = max(0, min(c_top + c_h, y_bottom) - max(c_top, y_top))
     return iy > frac * c_h
-
-
-def _voverlap(c_top, c_h, title_rect, frac=0.15):
-    """Back-compat shim for the original signature. title_rect = (L, T, R, B)."""
-    if title_rect is None:
-        return False
-    return _voverlap_band(c_top, c_h, title_rect[1], title_rect[3], frac)
-
-
-def _clear_all_obstacles(c_top, c_h, obstacles, frac=0.15):
-    """True if caption [c_top, c_top+c_h] clears EVERY obstacle. Obstacles
-    accepted in either format:
-      - 4-tuple (L, T, R, B): use T, B (vertical-only — v0.2.1 contract)
-      - 2-tuple (y_top, y_bottom): use directly
-    """
-    for obs in obstacles:
-        if obs is None:
-            continue
-        if len(obs) == 4:
-            y_top, y_bottom = obs[1], obs[3]
-        elif len(obs) == 2:
-            y_top, y_bottom = obs
-        else:
-            continue
-        if _voverlap_band(c_top, c_h, y_top, y_bottom, frac):
-            return False
-    return True
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +322,7 @@ def band_covers_structural_picture(cap_ltrb, pic_ltrb):
 
 
 # ---------------------------------------------------------------------------
-# Picture coverage (for informational metadata in overlay-fullbleed rows).
+# Picture coverage (informational column on flagged-self-check audit rows).
 # ---------------------------------------------------------------------------
 def visible_coverage(p_left, p_top, p_width, p_height, slide_w, slide_h):
     """Fraction of slide area that the picture's on-slide-visible region
@@ -447,3 +335,155 @@ def visible_coverage(p_left, p_top, p_width, p_height, slide_w, slide_h):
     vis_w = max(0, vis_right - vis_left)
     vis_h = max(0, vis_bottom - vis_top)
     return (vis_w * vis_h) / (slide_w * slide_h)
+
+
+# ---------------------------------------------------------------------------
+# The placement gate (v0.6.0) — ONE definition of a caption defect, shared by
+# apply_captions.py (pre-write), verify.py and fix_captions.py --verify.
+# ---------------------------------------------------------------------------
+CAPTION_PREFIX = 'captioner_caption_'
+BAND_PREFIX = 'captioner_capband_'
+SA_ICON_PREFIX = 'captioner_sa_icon_'
+BG_REPEAT_THRESHOLD = 4   # default of apply_captions --bg-repeat-threshold
+
+# Pattern letters, in report order.
+#   T text overlap · B footer · C inside a picture · E caption on caption
+#   O text overflow · P band buries a small/structural picture · S off-slide
+GATE_PATTERNS = ('T', 'B', 'C', 'E', 'O', 'P', 'S')
+PATTERN_NAMES = {'T': 'text-overlap', 'B': 'footer', 'C': 'inside-picture',
+                 'E': 'caption-overlap', 'O': 'overflow', 'P': 'covers-small-picture',
+                 'S': 'off-slide'}
+
+
+def _ltrb_intersect(a, b):
+    ix = min(a[2], b[2]) - max(a[0], b[0])
+    iy = min(a[3], b[3]) - max(a[1], b[1])
+    return ix * iy if (ix > 0 and iy > 0) else 0
+
+
+def caption_gate_defects(cap, name, text, font_pt, text_rects, footer_top,
+                         pic_rects, other_caps, slide_w, slide_h):
+    """Defect pattern letters for one caption; an empty list means clean.
+
+    cap, every text rect, picture rect and other-caption rect are (L, T, R, B) EMU.
+    pic_rects are the pictures that count as obstacles (repeated backgrounds are
+    left out by the caller); a caption's own picture is included, because only band
+    and SmartArt-icon captions may sit inside a picture. `name` is the shape name:
+    its prefix says whether the caption is a band or an icon caption."""
+    l, t, r, b = cap
+    w, h = r - l, b - t
+    area = max(1, w * h)
+    is_icon = name.startswith(SA_ICON_PREFIX)
+    is_band = name.startswith(BAND_PREFIX)
+    out = []
+    if any(_ltrb_intersect(cap, tr) > 0.05 * area for tr in text_rects):
+        out.append('T')
+    if b > footer_top - FOOTER_CLEARANCE_EMU:
+        out.append('B')
+    if not (is_icon or is_band) and any(_ltrb_intersect(cap, pr) > 0.50 * area
+                                        for pr in pic_rects):
+        out.append('C')
+    for oc in other_caps:
+        ov = _ltrb_intersect(cap, oc)
+        oa = max(1, (oc[2] - oc[0]) * (oc[3] - oc[1]))
+        if ov and (ov / area > 0.05 or ov / oa > 0.05):
+            out.append('E')
+            break
+    if caption_overflows(text, w, is_icon=is_icon, font_pt=font_pt):
+        out.append('O')
+    if is_band:
+        best, best_ov = None, 0
+        for pr in pic_rects:
+            ov = _ltrb_intersect(cap, pr)
+            if ov > best_ov:
+                best, best_ov = pr, ov
+        if best is not None and band_covers_structural_picture(cap, best):
+            out.append('P')
+    if l < 0 or t < 0 or r > slide_w or b > slide_h:
+        out.append('S')
+    return out
+
+
+def picture_hash(slide, rid):
+    """12-hex-char sha256 of a picture's bytes (the key captions.json uses), or None."""
+    if rid is None:
+        return None
+    try:
+        return hashlib.sha256(resolve_blob(slide, rid)).hexdigest()[:12]
+    except Exception:
+        return None
+
+
+def repeated_background_hashes(prs, threshold=BG_REPEAT_THRESHOLD):
+    """Hashes of images that appear on >= threshold distinct slides. These are template
+    backgrounds: never a placement obstacle, never given a visible caption."""
+    seen = {}
+    for si, slide in enumerate(prs.slides):
+        for p in iter_slide_pics(slide):
+            h = picture_hash(slide, p.get('rid'))
+            if h:
+                seen.setdefault(h, set()).add(si)
+    return {h for h, s in seen.items() if threshold and len(s) >= threshold}
+
+
+def slide_picture_rects(slide, bg_hashes=()):
+    """[(hash, (L, T, R, B)), ...] for every placed picture on the slide, repeated
+    backgrounds left out."""
+    out = []
+    for p in iter_slide_pics(slide):
+        ox, oy, cx, cy = p.get('off_x'), p.get('off_y'), p.get('ext_cx'), p.get('ext_cy')
+        if None in (ox, oy, cx, cy):
+            continue
+        h = picture_hash(slide, p.get('rid'))
+        if h in bg_hashes:
+            continue
+        out.append((h, (int(ox), int(oy), int(ox) + int(cx), int(oy) + int(cy))))
+    return out
+
+
+def slide_caption_shapes(slide):
+    """Every captioner caption on the slide, as dicts with shape, name, hash (the image
+    hash in the shape name; '' for icon captions), rect (L, T, R, B), text and font_pt
+    (the first run's size, so the overflow test measures the real glyphs)."""
+    out = []
+    for sh in slide.shapes:
+        nm = sh.name or ''
+        prefix = next((p for p in (CAPTION_PREFIX, BAND_PREFIX, SA_ICON_PREFIX)
+                       if nm.startswith(p)), None)
+        if prefix is None or None in (sh.left, sh.top, sh.width, sh.height):
+            continue
+        txt, fpt = '', None
+        try:
+            if getattr(sh, 'has_text_frame', False):
+                txt = sh.text_frame.text
+                for para in sh.text_frame.paragraphs:
+                    for run in para.runs:
+                        if run.font.size is not None:
+                            fpt = run.font.size.pt
+                            break
+                    if fpt is not None:
+                        break
+        except Exception:
+            pass
+        l, t = int(sh.left), int(sh.top)
+        out.append({'shape': sh, 'name': nm,
+                    'hash': '' if prefix == SA_ICON_PREFIX else nm[len(prefix):],
+                    'rect': (l, t, l + int(sh.width), t + int(sh.height)),
+                    'text': txt, 'font_pt': fpt})
+    return out
+
+
+def slide_gate_defects(slide, slide_w, slide_h, bg_hashes=()):
+    """Run the gate on every caption of one finished slide.
+    Returns [(caption dict, [pattern letters]), ...] for every caption."""
+    text_rects = slide_text_obstacle_rects(slide)
+    footer_top = slide_footer_top(slide, slide_h, exclude_caption_shapes=True)
+    pics = [r for _h, r in slide_picture_rects(slide, bg_hashes)]
+    caps = slide_caption_shapes(slide)
+    out = []
+    for i, c in enumerate(caps):
+        others = [o['rect'] for j, o in enumerate(caps) if j != i]
+        out.append((c, caption_gate_defects(c['rect'], c['name'], c['text'], c['font_pt'],
+                                            text_rects, footer_top, pics, others,
+                                            slide_w, slide_h)))
+    return out

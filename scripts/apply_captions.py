@@ -1,35 +1,31 @@
 """Apply captions from captions.json to every deck listed in manifest.json.
 
-(Side-effect imports: re used by SmartArt icon-name extractor below.)
-
-
 Usage:
-  python3 apply_captions.py <work_dir> [--dry-run] [--font-name FONT]
-                            [--font-size PT] [--font-color HEX] [--italic BOOL]
-                            [--gap-emu INT] [--height-emu INT]
-                            [--update-existing] [--quiet]
+  python3 apply_captions.py <work_dir> [--dry-run] [--write-descr | --descr-only]
+                            [--replace-autogen-descr] [--update-existing]
+                            [--overwrite-output] [--spellcheck] [--dateqc] [...]
+  python3 apply_captions.py --help      (every flag, with its default)
 
 Expects:
   <work_dir>/manifest.json    (from extract_images.py)
   <work_dir>/captions.json    (written by Claude after reading images)
       Format: {"<deck>/<hash>.<ext>": "<short caption>", ...}
-      Special value "[decorative]" → skip (no visible text added, logged decorative)
+      Special value "[decorative]" -> no visible caption; alt-text marks it decorative
 
 Produces:
   <work_dir>/captioned_decks/<deck>_captioned.pptx
-  <work_dir>/audit/<deck>_audit.csv
+  <work_dir>/audit/<deck>_audit.csv            (one row per picture: what was done)
+  <work_dir>/audit/<deck>_descr_audit.csv      (with --write-descr / --descr-only)
+  <work_dir>/coverage_report.csv
 
-Improvements (from Gemini review v1/v2):
-  - --dry-run: emits audit CSV but does NOT modify any .pptx
-  - --font-name / --font-size / --font-color / --italic: caption styling
-  - --gap-emu / --height-emu: layout offsets
-  - Recursive traversal into GROUP shapes
-  - Re-run protection (v0.5.0): a deck that already holds captioner shapes is REFUSED (exit 4,
-    nothing written for it) unless --update-existing is passed; a `_captioned` suffix also warns
-  - Idempotency: caption shapes get name prefix "captioner_caption_<hash>" (or "captioner_capband_"
-    for in-picture band captions) so --update-existing can find, remove and re-add them
-  - Per-deck progress prints
-  - Per-deck try/except — corrupt/password-protected file does not halt batch
+Every run rebuilds the output from the SOURCE deck. Exit codes:
+  0  done
+  2  usage error (no manifest.json / captions.json)
+  3  --spellcheck was asked for but pyspellchecker is not installed (captions still applied)
+  4  refused: the source deck already holds captioner shapes (pass --update-existing)
+  7  refused: the captioned deck in captioned_decks/ was changed after captioner wrote it
+     (a hand edit or a fix_captions.py correction). A copy was kept; pass --overwrite-output
+     to rebuild from the source anyway.
 """
 import sys, os, json, shutil, csv, hashlib, argparse, re, datetime
 from collections import Counter
@@ -42,21 +38,15 @@ from _descr_writer import (
     is_decorative_marked, get_descr, load_descr_oracle, write_descr_audit,
     DECORATIVE_MARK,
 )
+from _descr_writer import is_autogen_descr
 from _geometry import (
     slide_footer_top as _g_slide_footer_top,
     slide_text_obstacle_rects as _g_text_rects,
     clear_all_obstacles_2d, visible_coverage, estimate_caption_height,
     required_caption_width, caption_overflows, band_covers_structural_picture,
+    caption_gate_defects, PATTERN_NAMES,
     FOOTER_CLEARANCE_EMU, MIN_CAPTION_WIDTH_EMU, EMU_PER_CHAR_DEFAULT,
-    MIN_CAPTION_HEIGHT as _G_MIN_CAPTION_HEIGHT,
 )
-
-# Enumeration fix 2026-05-18: pic enumeration switched to the strict
-# raw-OOXML slide-spTree `.//p:pic` walk (see _oxml_pics.py), matching
-# extract/verify exactly. Placement geometry reads the pic's own
-# <a:off>/<a:ext> EMU; verified byte-identical to the old pic.left/.top/
-# .width/.height for every deck pic in this corpus (incl. group-nested),
-# so caption-card positions do not move. Hashes unchanged.
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_AUTO_SIZE
 
@@ -68,11 +58,94 @@ SMARTART_ICON_SHAPE_NAME_PREFIX = 'captioner_sa_icon_'  # idempotency marker for
 CAPTIONER_SHAPE_PREFIXES = (CAPTION_SHAPE_NAME_PREFIX, CAPTION_BAND_NAME_PREFIX,
                             SMARTART_SHAPE_NAME_PREFIX, SMARTART_ICON_SHAPE_NAME_PREFIX)
 EXIT_ALREADY_CAPTIONED = 4
+EXIT_OUTPUT_EDITED = 7
 MIN_CAPTION_HEIGHT = 250000
+
+# Audit actions that mean "a visible caption is on the slide" (dry-run forms stripped first).
+PLACED_ACTIONS = ('added', 'inside-bottom', 'fallback-above', 'side-right', 'side-left',
+                  'added-smartart-icon')
+
+
+def tally_actions(action_counter):
+    """Coverage numbers from an audit-action Counter. ONE definition, used by the printed
+    per-deck line, the TOTAL line and coverage_report.csv, so they cannot disagree.
+    Every 'flagged-*' action is a real gap: a picture left without a visible caption."""
+    t = Counter()
+    for act, n in action_counter.items():
+        a = act.replace('dry-run-would-', '')
+        if a in PLACED_ACTIONS:
+            t['placed'] += n
+        elif a.startswith('flagged-'):
+            t['no_slot'] += n
+        elif a == 'skipped-decorative':
+            t['decorative'] += n
+        elif a == 'skipped-decorative-background':
+            t['decorative_bg'] += n
+        elif a == 'skipped-smartart-text-only':
+            t['text_only_sa'] += n
+        elif a == 'skipped-descr-only':
+            t['descr_only'] += n
+        elif a in ('skipped-no-caption', 'skipped-linked-no-embed',
+                   'skipped-image-extract-failed'):
+            t['errored'] += n
+    return t
 
 
 class AlreadyCaptionedError(Exception):
     """The source deck already holds captioner shapes and --update-existing was not passed."""
+
+
+class OutputEditedError(Exception):
+    """The output deck changed after captioner wrote it and --overwrite-output was not passed."""
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _written_record(audit_dir, deck):
+    return os.path.join(audit_dir, f"{deck}_written.sha256")
+
+
+def read_written_sha(audit_dir, deck):
+    """sha256 of the output deck as captioner last saved it, or None if there is no record."""
+    try:
+        with open(_written_record(audit_dir, deck), encoding='utf-8') as f:
+            return f.read().split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def record_written_sha(audit_dir, deck, dst):
+    with open(_written_record(audit_dir, deck), 'w', encoding='utf-8') as f:
+        f.write(f"{_sha256_file(dst)}  {os.path.basename(dst)}\n")
+
+
+def guard_edited_output(dst, audit_dir, deck, overwrite_output):
+    """Fix 5 (v0.6.0). A re-run rebuilds the output from the source deck, so anything done
+    to the old output since captioner wrote it (a hand edit, a fix_captions.py correction)
+    would be lost. If the output differs from what captioner last wrote, keep a copy and
+    refuse, unless overwrite_output. Returns the copy's path, or None if nothing was at risk."""
+    if not os.path.exists(dst):
+        return None
+    recorded = read_written_sha(audit_dir, deck)
+    if recorded is not None and recorded == _sha256_file(dst):
+        return None   # untouched since captioner wrote it: safe to rebuild
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    keep = f"{dst[:-5]}.edited-{stamp}.pptx"
+    shutil.copy2(dst, keep)
+    if overwrite_output:
+        return keep
+    why = ("was changed after captioner wrote it" if recorded is not None
+           else "has no record of being written by this captioner work folder")
+    raise OutputEditedError(
+        f"{os.path.basename(dst)} {why}. Re-running rebuilds it from the source deck, which "
+        f"would lose those changes, so nothing was written. Your version is kept at "
+        f"{os.path.basename(keep)}. To rebuild anyway (the copy stays), pass --overwrite-output.")
 
 
 def count_captioner_shapes(prs):
@@ -89,27 +162,17 @@ def count_captioner_shapes(prs):
     return n
 
 NS_A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
-NS_DGM_REL = '{http://schemas.openxmlformats.org/drawingml/2006/diagram}'
-DIAGRAM_DATA_URI = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData'
 
 # ---------------------------------------------------------------------------
-# Spell-check (opt-in, --spellcheck). FLAG-ONLY: this never edits the .pptx and
-# never auto-corrects a word. It emits suspected misspellings to a separate
-# <deck>_spellcheck.csv for a human to review. A bundled, user-extensible
-# whitelist (spellcheck_whitelist.txt) prevents flagging known domain terms,
-# abbreviations, and proper nouns — so captioner does not "fix" non-issues.
+# Spell-check and date/template QC: OFF unless asked for (--spellcheck, --dateqc;
+# v0.6.0). FLAG-ONLY: never edits the .pptx, never auto-corrects. Suspects go to
+# qc/<deck>_spellcheck.csv for a human. A user-extensible whitelist
+# (spellcheck_whitelist.txt) keeps domain terms and names from being flagged.
 # ---------------------------------------------------------------------------
 WHITELIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spellcheck_whitelist.txt')
-# Proper-noun typos a generic dictionary won't suggest well — surfaced explicitly.
-# Names here are web-verified canonical spellings (see SKILL.md "Name verification").
-SPELL_KNOWN_BAD = {
-    'humaoid': 'humanoid', 'humaoids': 'humanoids',
-    'appronik': 'Apptronik',          # Apptronik (humanoid-robotics co.) — web-verified
-    'geoffery': 'Geoffrey',           # Geoffrey Moore (Crossing the Chasm) — web-verified
-    'clayten': 'Clayton',             # Clayton Christensen (HBS) — web-verified
-    'siemans': 'Siemens',             # Siemens — web-verified
-    'wolfrom': 'Wolfram',             # Wolfram Research — web-verified
-}
+# Typos a generic dictionary does not suggest well: {'misspelling': 'correction'}.
+# Empty by default; add your own course's names here.
+SPELL_KNOWN_BAD = {}
 
 
 def _load_whitelist():
@@ -240,98 +303,6 @@ def resolve_ph_geometry(slide, ph_idx):
     return None
 
 
-def slide_footer_top(slide, slide_h):
-    """Y (EMU) below which captions must NOT extend — the top of the reserved
-    bottom band. Considers FOOTER/DATE/SLIDE_NUMBER placeholders on the slide,
-    its layout, and master, plus any low-band text shape (catches branded
-    footers like a 'Pearson' credit). Always reserves at least the bottom
-    ~0.3in so captions never sit in the extreme bottom strip."""
-    from pptx.enum.shapes import PP_PLACEHOLDER
-    foot_types = {PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE,
-                  PP_PLACEHOLDER.SLIDE_NUMBER}
-    limit = slide_h - 274320  # ~0.30in universal bottom safety margin
-    band = int(slide_h * 0.86)  # "low band" = bottom ~14%
-    sources = [slide]
-    try:
-        sources.append(slide.slide_layout)
-        sources.append(slide.slide_layout.slide_master)
-    except Exception:
-        pass
-    for src in sources:
-        try:
-            shapes = list(src.placeholders) + [s for s in src.shapes
-                                               if s not in src.placeholders]
-        except Exception:
-            try:
-                shapes = list(src.shapes)
-            except Exception:
-                continue
-        for sh in shapes:
-            try:
-                top = sh.top
-                if top is None:
-                    continue
-                is_foot = False
-                try:
-                    pf = sh.placeholder_format
-                    if pf is not None and pf.type in foot_types:
-                        is_foot = True
-                except Exception:
-                    pass
-                has_txt = bool(getattr(sh, 'has_text_frame', False)
-                               and sh.text_frame.text.strip())
-                # A footer is in the BOTTOM band. A footer/date/slide-number
-                # placeholder parked at the TOP of a master (top < band) is
-                # NOT a bottom footer — ignore it, else the reserved band
-                # collapses to the slide top (the 2026-05-18 limit=113072 bug).
-                if top >= band and (is_foot or has_txt):
-                    limit = min(limit, int(top))
-            except Exception:
-                continue
-    return max(0, limit)
-
-
-def slide_title_box(slide):
-    """Bounding box (l, t, r, b) EMU enclosing every TITLE/CENTER_TITLE
-    placeholder that has visible text, wherever it sits on the slide (some
-    layouts park the title low, under an image). None if no titled text.
-    Captions must avoid this rect when a clear slot exists."""
-    from pptx.enum.shapes import PP_PLACEHOLDER
-    title_types = {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE}
-    L = T = R = B = None
-    for sh in slide.shapes:
-        if (sh.name or '').startswith('captioner_caption_'):
-            continue
-        try:
-            pf = sh.placeholder_format
-            if pf is None or pf.type not in title_types:
-                continue
-            if not (getattr(sh, 'has_text_frame', False)
-                    and sh.text_frame.text.strip()):
-                continue
-            if None in (sh.left, sh.top, sh.width, sh.height):
-                continue
-            l, t = int(sh.left), int(sh.top)
-            r, b = l + int(sh.width), t + int(sh.height)
-            L = l if L is None else min(L, l)
-            T = t if T is None else min(T, t)
-            R = r if R is None else max(R, r)
-            B = b if B is None else max(B, b)
-        except Exception:
-            continue
-    return None if L is None else (L, T, R, B)
-
-
-def _voverlap(c_top, c_h, title):
-    """True if a caption [c_top, c_top+c_h] vertically overlaps the title rect
-    by a meaningful amount (>15% of caption height)."""
-    if title is None:
-        return False
-    _, tT, _, tB = title
-    iy = max(0, min(c_top + c_h, tB) - max(c_top, tT))
-    return iy > 0.15 * c_h
-
-
 def iter_slide_body_text(shapes):
     """Yield instructor-authored text (text frames + tables), recursing groups,
     skipping captioner's own added shapes."""
@@ -382,67 +353,6 @@ def _camel_to_words(s):
     # Insert space before each capital letter (except first), then lowercase
     out = re.sub(r'(?<!^)(?=[A-Z])', ' ', s).lower()
     return out.strip()
-
-
-def extract_smartart_icons(slide_part, frame):
-    """Extract icon names from SVG metadata embedded in the SmartArt's drawing part.
-
-    Returns a deduped list of human-readable icon names in order of first appearance.
-    Strategy: follow graphicFrame -> diagramDrawing rel -> read drawing*.xml's rels ->
-    for each SVG image relationship, parse the SVG file and extract the `id` attribute
-    (PowerPoint stores names like 'Icons_Checkmark' on the root <svg> element).
-    """
-    # Find rId of the diagramDrawing relationship
-    drawing_rid = None
-    for child in frame._element.iter():
-        if child.tag.endswith('}relIds'):
-            for k, v in child.attrib.items():
-                # ms diagram-drawing rel is 'dgm' style — older r:dm references the data part,
-                # but the drawing part is referenced via a 'http://schemas.microsoft.com/office/2007/relationships/diagramDrawing'
-                # which lives under the diagramData's rels, NOT the slide's rels.
-                if k.endswith('}dm') or k == 'dm':
-                    drawing_rid = v
-                    break
-            if drawing_rid:
-                break
-    if not drawing_rid:
-        return []
-    try:
-        # Slide -> diagramData part
-        data_rel = slide_part.rels[drawing_rid]
-        data_part = data_rel.target_part
-        # Images may be linked directly from diagramData (common case) OR via a separate
-        # diagramDrawing part (less common). Collect candidates from both.
-        candidate_parts = [data_part]
-        for rel in data_part.rels.values():
-            if 'diagramDrawing' in rel.reltype:
-                candidate_parts.append(rel.target_part)
-        icons = []
-        seen_targets = set()
-        for cp in candidate_parts:
-            for rel in cp.rels.values():
-                if rel.reltype.endswith('/image'):
-                    target = rel.target_part
-                    pname = str(getattr(target, 'partname', '') or '').lower()
-                    if not pname.endswith('.svg'):
-                        continue
-                    if pname in seen_targets:
-                        continue
-                    seen_targets.add(pname)
-                    try:
-                        blob = target.blob
-                    except Exception:
-                        continue
-                    text = blob.decode('utf-8', errors='ignore')
-                    m = re.search(r'<svg[^>]*\bid="([^"]+)"', text)
-                    if not m:
-                        continue
-                    name = _camel_to_words(m.group(1))
-                    if name and name not in icons:
-                        icons.append(name)
-        return icons
-    except Exception:
-        return []
 
 
 def extract_smartart_icon_placements(slide_part, frame):
@@ -555,63 +465,6 @@ def remove_previous_smartart_icon_caption_shapes(slide):
     return len(to_remove)
 
 
-def extract_smartart_text(slide_part, frame):
-    """Resolve the SmartArt's diagramData relationship and return list of visible texts.
-
-    Returns [] if the diagram data part cannot be resolved or contains no text.
-    """
-    # Find the rId of the diagramData relationship referenced by this graphicFrame
-    rid = None
-    for child in frame._element.iter():
-        # dgm:relIds element has r:dm attribute pointing at diagramData rId
-        if child.tag.endswith('}relIds'):
-            for k, v in child.attrib.items():
-                if k.endswith('}dm') or k == 'dm':
-                    rid = v
-                    break
-            if rid:
-                break
-    if not rid:
-        return []
-    try:
-        rel = slide_part.rels[rid]
-        if DIAGRAM_DATA_URI not in rel.reltype:
-            return []
-        data_part = rel.target_part
-        from lxml import etree
-        root = etree.fromstring(data_part.blob)
-        texts = []
-        for t in root.iter(f'{NS_A}t'):
-            if t.text and t.text.strip():
-                texts.append(t.text.strip())
-        # Dedupe consecutive duplicates while preserving order
-        out = []
-        for t in texts:
-            if not out or out[-1] != t:
-                out.append(t)
-        return out
-    except Exception:
-        return []
-
-
-def generate_smartart_caption(texts, icons=None):
-    """Build a deterministic accessibility caption from SmartArt content + icon names."""
-    icons = icons or []
-    if not texts and not icons:
-        return None
-    parts = []
-    if icons:
-        parts.append(f"Diagram ({', '.join(icons)} icons):")
-    else:
-        parts.append("Diagram:")
-    if texts:
-        parts.append("; ".join(texts) + ".")
-    cap = " ".join(parts)
-    if len(cap) > 180:
-        cap = cap[:177].rstrip() + '...'
-    return cap
-
-
 def remove_previous_smartart_caption_shapes(slide):
     """Remove SmartArt caption text boxes previously added by /captioner."""
     spTree = slide.shapes._spTree
@@ -628,38 +481,17 @@ def remove_previous_smartart_caption_shapes(slide):
     return len(to_remove)
 
 
-def iter_pictures_recursive(shapes, depth=0):
-    """Yield (shape, depth) for every Picture; recurse into GROUP shapes."""
-    for sh in shapes:
-        try:
-            if sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                yield sh, depth
-            elif sh.shape_type == MSO_SHAPE_TYPE.GROUP:
-                try:
-                    yield from iter_pictures_recursive(sh.shapes, depth + 1)
-                except NotImplementedError:
-                    continue
-        except Exception:
-            continue
+def remove_previous_caption_shapes(slide, target_pic_hash=None):
+    """Remove the caption text boxes (ordinary and in-picture band) that captioner added.
 
-
-def remove_previous_caption_shapes(slide, target_pic_hash=None,
-                                   oracle=None, force_overwrite_edits=False):
-    """Remove caption text boxes previously added by /captioner.
-
-    If target_pic_hash given, only remove captions matching that picture's hash
-    (encoded in the shape name suffix). Else remove all captioner captions on slide.
-
-    Edit-aware (v0.2.2): if `oracle` (hash -> original caption text from the prior
-    audit CSV) is given and a caption's current text DIFFERS from the original, the
-    caption is treated as an instructor hand-edit and is PRESERVED (not removed),
-    unless force_overwrite_edits=True. Returns (n_removed, n_preserved_edits).
-    """
+    If target_pic_hash is given, only the captions for that picture's hash (the shape-name
+    suffix) are removed. Returns the number removed. --update-existing calls this on a source
+    deck that already holds captioner captions, so the new run replaces them instead of adding
+    a second set. Hand edits to those captions are not carried over: a re-run rebuilds
+    captions from captions.json (v0.6.0)."""
     spTree = slide.shapes._spTree
     to_remove = []
-    preserved = 0
     for sh in slide.shapes:
-        name = ''
         try:
             name = sh.name or ''
         except Exception:
@@ -670,51 +502,24 @@ def remove_previous_caption_shapes(slide, target_pic_hash=None,
             continue
         if target_pic_hash is not None and not name.endswith(target_pic_hash):
             continue
-        if oracle and not force_overwrite_edits:
-            h = name[len(prefix):]
-            orig = oracle.get(h)
-            try:
-                cur = sh.text_frame.text if getattr(sh, 'has_text_frame', False) else ''
-            except Exception:
-                cur = ''
-            if orig is not None and cur.strip() and cur.strip() != orig.strip():
-                preserved += 1   # instructor edit — leave it in place
-                continue
         to_remove.append(sh._element)
     for el in to_remove:
         spTree.remove(el)
-    return len(to_remove), preserved
-
-
-def load_caption_oracle(audit_dir, deck):
-    """hash -> original caption text, from the prior <deck>_audit.csv (if any).
-    Used by edit-aware --update-existing to detect instructor hand-edits."""
-    oracle = {}
-    p = os.path.join(audit_dir, f"{deck}_audit.csv")
-    if not os.path.exists(p):
-        return oracle
-    try:
-        with open(p, encoding='utf-8', newline='') as f:
-            for r in csv.DictReader(f):
-                h, cap = r.get('image_hash', ''), r.get('caption', '')
-                if h and cap and cap.strip().lower() not in ('[decorative]', 'decorative'):
-                    oracle.setdefault(h, cap)
-    except Exception:
-        pass
-    return oracle
+    return len(to_remove)
 
 
 def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
     deck = deck_info['deck']
     src = deck_info['deck_path']
-
-    # Re-run protection: warn if source already looks like a captioner output
     src_base = os.path.basename(src)
-    if src_base.endswith('_captioned.pptx'):
-        print(f"  WARN: input {src_base} already has _captioned suffix; output will be {src_base[:-5]}_captioned.pptx")
 
     dst_name = f"{deck}_captioned.pptx" if not deck.endswith('_captioned') else f"{deck}.pptx"
     dst = os.path.join(captioned_dir, dst_name)
+    if src_base.endswith('_captioned.pptx'):
+        print(f"  WARN: input {src_base} already ends in _captioned; the output is {dst_name}")
+    if os.path.abspath(src) == os.path.abspath(dst):
+        raise ValueError(f"the source deck {src_base} is this work folder's own output; "
+                         f"copy it somewhere else first")
 
     # v0.5.0: refuse to caption a deck that already carries captioner shapes unless asked to
     # replace them. Checked BEFORE anything is copied or written, so a refused deck leaves no output.
@@ -723,13 +528,15 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
         if n_prior:
             raise AlreadyCaptionedError(
                 f"{src_base} already holds {n_prior} captioner caption shape(s); a re-run would "
-                f"duplicate them. Pass --update-existing to replace them (hand-edited captions are "
-                f"kept), or run on the original, uncaptioned deck.")
+                f"duplicate them. Pass --update-existing to replace them, or run on the original, "
+                f"uncaptioned deck.")
 
-    # Edit-aware oracle: prior audit CSV (hash -> original caption). Loaded
-    # BEFORE we overwrite the audit, so --update-existing can spot hand-edits.
-    caption_oracle = (load_caption_oracle(audit_dir, deck)
-                      if opts['update_existing'] else {})
+    # v0.6.0: never silently overwrite an output someone changed after captioner wrote it.
+    if not opts['dry_run']:
+        kept = guard_edited_output(dst, audit_dir, deck, opts.get('overwrite_output', False))
+        if kept:
+            print(f"  NOTE: {dst_name} had changed since captioner wrote it; your version is "
+                  f"kept at {os.path.basename(kept)} (--overwrite-output)")
 
     # v0.3 alt-text: prior descr-audit oracle (hash -> last captioner-written
     # descr). Loaded BEFORE this run overwrites the descr audit, so a value
@@ -743,12 +550,6 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
         # Don't copy; we'll only inspect
         prs = Presentation(src)
     else:
-        # Back up an existing output before overwriting it (re-run safety).
-        if opts['update_existing'] and os.path.exists(dst):
-            try:
-                shutil.copy(dst, dst + '.bak.pptx')
-            except Exception:
-                pass
         shutil.copy(src, dst)
         prs = Presentation(dst)
 
@@ -756,7 +557,6 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
     slide_h = prs.slide_height
     audit_rows = []
     n_caption_shapes_removed = 0
-    n_preserved_edits = 0
     spell_rows = []
     spell_seen = set()
     qc_rows = []
@@ -833,11 +633,7 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
         # Idempotency: if --update-existing AND not dry-run, strip any prior captioner shapes
         # on this slide before adding new ones.
         if opts['update_existing'] and not opts['dry_run']:
-            _rm, _pres = remove_previous_caption_shapes(
-                slide, oracle=caption_oracle,
-                force_overwrite_edits=opts.get('force_overwrite_edits', False))
-            n_caption_shapes_removed += _rm
-            n_preserved_edits += _pres
+            n_caption_shapes_removed += remove_previous_caption_shapes(slide)
             n_caption_shapes_removed += remove_previous_smartart_caption_shapes(slide)
             n_caption_shapes_removed += remove_previous_smartart_icon_caption_shapes(slide)
 
@@ -1051,13 +847,15 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
                 else:
                     _cur = get_descr(_live[1])
                     _marked = is_decorative_marked(_live[1])
-                    # Decorative signals: vision [decorative], repeated-background
-                    # hash, OR a pre-existing PowerPoint decorative mark (the
-                    # instructor's own judgment — the strongest signal; never
-                    # author descr text onto an already-decorative picture).
+                    # Decorative signals for alt-text: the vision caption says
+                    # [decorative], OR the picture already carries PowerPoint's
+                    # decorative mark (the instructor's own judgment). Appearing on
+                    # many slides is NOT a signal here (v0.6.0): that rule is about
+                    # visual clutter, and a diagram reused on every slide still
+                    # needs alt-text for a screen-reader user.
                     _dec_sig = ((caption is not None and caption.strip().lower()
                                  in ('[decorative]', 'decorative', ''))
-                                or h in bg_hashes or _marked)
+                                or _marked)
                     _alt = (derive_alt_text(caption)
                             if (caption and not _dec_sig) else None)
                     _d_act, _d_val = decide_descr(
@@ -1077,7 +875,14 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
                     'run_timestamp': _run_ts,
                 })
                 if opts['descr_only']:
-                    continue   # alt-text-only mode: skip visible captioning
+                    # Alt-text-only mode: no visible caption. Record that, so verify.py
+                    # does not count this picture as a missing caption (v0.6.0).
+                    audit_rows.append({
+                        'slide': s_idx, 'pic_id': pic_id, 'image_hash': h,
+                        'caption': caption or '', 'char_len': 0,
+                        'in_group_depth': depth, 'action': 'skipped-descr-only',
+                    })
+                    continue
             # === end v0.3 alt-text block ===
 
             if caption is None:
@@ -1284,7 +1089,7 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
             # estimate, a new/unseen layout, group-nested coordinate drift) produced
             # a defect, REFUSE to place the caption — skip + flag — rather than ship
             # it. A placement defect is therefore impossible to WRITE by construction;
-            # verify.py / the auditor are defense-in-depth, not the only line.
+            # verify.py is defense-in-depth, not the only line.
             _final = (c_left, c_top, c_left + c_width, c_top + c_height)
             _viol = None
             if not (c_left >= 0 and c_top >= 0
@@ -1305,8 +1110,19 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
                     _ix = max(0, min(c_left + c_width, _pr) - max(c_left, _pl))
                     _iy = max(0, min(c_top + c_height, _pb) - max(c_top, _pt))
                     if (_ix * _iy) / _fa > 0.50:
-                        _viol = 'in-picture'
+                        _viol = 'inside-picture'
                         break
+            if _viol is None:
+                # v0.6.0: then the SAME gate verify.py runs (_geometry.caption_gate_defects),
+                # at the font size actually written, so a caption written here always
+                # passes verify.py. The checks above are stricter placement tolerances.
+                _gate = caption_gate_defects(
+                    _final, (CAPTION_BAND_NAME_PREFIX if is_band else CAPTION_SHAPE_NAME_PREFIX) + h,
+                    caption, BAND_FONT_PT if is_band else style['font_size'],
+                    text_rects, footer_limit, other_pics + [own_pic], placed_caps,
+                    slide_w, slide_h)
+                if _gate:
+                    _viol = PATTERN_NAMES[_gate[0]]
             if _viol is not None:
                 cov = visible_coverage(p_left, p_top, p_width, p_height, slide_w, slide_h)
                 audit_rows.append({
@@ -1375,24 +1191,23 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
 
     if not opts['dry_run']:
         prs.save(dst)
+        record_written_sha(audit_dir, deck, dst)   # v0.6.0: lets the next run see an edit
     if opts['write_descr']:
-        # Own CSV (never merged into the visible-caption audit): the oracle for
-        # the NEXT run's hand-edit detection. Dry-run writes its own filename.
+        # Own CSV (never merged into the visible-caption audit): the record of what
+        # captioner wrote, read by the next run and by verify.py. Dry-run writes its own file.
         write_descr_audit(audit_dir, deck, descr_rows, dry_run=opts['dry_run'])
     if audit_rows:
-        # Dry-run writes its OWN file so it can never clobber a prior real
-        # apply audit (the 2026-05-18 overwrite hiccup).
+        # Dry-run writes its OWN file so it can never clobber a prior real apply audit.
         audit_name = f"{deck}_audit_dryrun.csv" if opts['dry_run'] else f"{deck}_audit.csv"
         csv_path = os.path.join(audit_dir, audit_name)
-        # v0.2.1: union of keys across all rows — different audit-row types
-        # (overlay-fullbleed, flagged-no-slot, etc.) carry additional fields.
+        # Union of keys across all rows: some row types carry extra fields.
         all_keys = []
         seen_keys = set()
         for r in audit_rows:
             for k in r.keys():
                 if k not in seen_keys:
                     seen_keys.add(k); all_keys.append(k)
-        with open(csv_path, 'w', newline='') as f:
+        with open(csv_path, 'w', newline='', encoding='utf-8') as f:
             w = csv.DictWriter(f, fieldnames=all_keys, extrasaction='ignore')
             w.writeheader()
             for r in audit_rows:
@@ -1402,7 +1217,7 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
     qc_dir = opts['qc_dir']
     if opts['spellcheck'] and spell_rows:
         sc_path = os.path.join(qc_dir, f"{deck}_spellcheck.csv")
-        with open(sc_path, 'w', newline='') as f:
+        with open(sc_path, 'w', newline='', encoding='utf-8') as f:
             w = csv.DictWriter(f, fieldnames=['slide', 'source', 'term',
                                               'suggestion', 'known_bad',
                                               'verify_name', 'context'])
@@ -1411,7 +1226,7 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
                 w.writerow(r)
     if opts['dateqc'] and qc_rows:
         qp = os.path.join(qc_dir, f"{deck}_qc.csv")
-        with open(qp, 'w', newline='') as f:
+        with open(qp, 'w', newline='', encoding='utf-8') as f:
             w = csv.DictWriter(f, fieldnames=['slide', 'source', 'kind',
                                               'detail', 'context'])
             w.writeheader()
@@ -1421,52 +1236,62 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
     return {
         'deck': deck, 'dst': dst if not opts['dry_run'] else None,
         'rows': audit_rows, 'n_caption_shapes_removed': n_caption_shapes_removed,
-        'n_preserved_edits': n_preserved_edits,
         'spell_rows': spell_rows, 'qc_rows': qc_rows,
         'descr_rows': descr_rows,
     }
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('work_dir', help='Directory containing manifest.json and captions.json')
-    ap.add_argument('--dry-run', action='store_true', help='Compute caption placements + write audit CSV but do NOT modify any .pptx')
+    ap.add_argument('--dry-run', action='store_true', help='Compute placements and write audit/<deck>_audit_dryrun.csv; modify no .pptx')
+    # Alt-text (the OOXML descr attribute a screen reader reads)
+    ap.add_argument('--write-descr', action='store_true', help='Also write alt-text: descr from the same caption (category prefix such as "Photo:" stripped), and PowerPoint\'s decorative mark for [decorative] pictures. Alt-text the deck already has is kept unless --replace-autogen-descr applies.')
+    ap.add_argument('--descr-only', action='store_true', help='Alt-text ONLY: implies --write-descr and adds no visible captions. verify.py then checks alt-text coverage instead of captions.')
+    ap.add_argument('--replace-autogen-descr', action='store_true', help='With --write-descr/--descr-only: replace existing alt-text that is a bare file name (image.png), ends "Description automatically generated", or starts "A picture containing". Recommended: python-pptx and many tools leave the file name as alt-text, and without this flag it is kept.')
+    # Re-runs
+    ap.add_argument('--update-existing', action='store_true', help='Run on a source deck that already holds captioner captions: remove them and add the new set. Without it such a deck is refused (exit 4) so captions are never duplicated.')
+    ap.add_argument('--overwrite-output', action='store_true', help='Rebuild captioned_decks/<deck>_captioned.pptx even though it changed after captioner wrote it. A copy of the changed file is kept first. Without it the run is refused (exit 7).')
+    ap.add_argument('--force-overwrite-edits', action='store_true', help='Replace alt-text that captioner wrote on an earlier run and someone has since changed (default: keep the change).')
+    # Caption look
     ap.add_argument('--font-name', default='Calibri', help='Caption font (default: Calibri)')
     ap.add_argument('--font-size', type=float, default=10.0, help='Caption font size in pt (default: 10)')
-    ap.add_argument('--font-color', default='333333', help='Caption hex color, no # (default: 333333 dark gray)')
-    ap.add_argument('--bg-color', default='FFFFFF', help='Caption text box fill hex, no # (default: FFFFFF white; "" to disable for transparent)')
-    ap.add_argument('--border-color', default='CCCCCC', help='Caption text box border hex, no # (default: CCCCCC light gray; "" to disable)')
-    ap.add_argument('--italic', type=lambda v: v.lower() in ('1','true','yes','y'), default=True, help='Caption italic (default: true)')
-    ap.add_argument('--gap-emu', type=int, default=50000, help='EMU between picture and caption (default: 50000 = ~0.05")')
-    ap.add_argument('--height-emu', type=int, default=400000, help='Caption text box height in EMU (default: 400000 = ~0.44")')
-    ap.add_argument('--update-existing', action='store_true', help='Detect and remove previously-added captioner shapes before adding new ones (without it, a deck that already holds captioner shapes is refused with exit 4). Edit-aware: a caption whose text no longer matches the prior audit CSV is treated as an instructor hand-edit and is PRESERVED, not stripped.')
-    ap.add_argument('--force-overwrite-edits', action='store_true', help='With --update-existing, remove even captions that look instructor-edited (default: preserve them).')
-    ap.add_argument('--no-smartart', action='store_true', help='Disable SmartArt captioning (SmartArt captions are auto-generated from diagram text content, on by default)')
-    ap.add_argument('--bg-repeat-threshold', type=int, default=4, help='An image whose identical hash appears on >= this many slides is treated as a repeated background/template and skipped (decorative), even if vision captioned it. Default 4; set 0 to disable.')
-    # v0.3 WCAG alt-text (OOXML descr) flags
-    ap.add_argument('--write-descr', action='store_true', help='ALSO write WCAG alt-text: the OOXML descr attribute on each picture (derived from the same captions.json value, category prefix stripped) and PowerPoint-native decorative marking for decorative/background pictures. Preserve-by-default: any pre-existing descr not written by captioner is left untouched. Emits audit/<deck>_descr_audit.csv (the idempotency oracle for future runs).')
-    ap.add_argument('--descr-only', action='store_true', help='Alt-text ONLY: implies --write-descr and skips visible caption placement entirely (no text boxes added). Use for decks that need descr coverage without on-slide caption cards.')
-    ap.add_argument('--replace-autogen-descr', action='store_true', help='With --write-descr: replace a pre-existing descr ONLY when it matches the documented narrow autogen pattern list ("...Description automatically generated", a bare image filename like image.png, or "A picture containing ..."). Default OFF — unknown-provenance descr is preserved.')
+    ap.add_argument('--font-color', default='333333', help='Caption hex color, no # (default: 333333)')
+    ap.add_argument('--bg-color', default='FFFFFF', help='Caption box fill hex, no # (default: FFFFFF; "" = transparent)')
+    ap.add_argument('--border-color', default='CCCCCC', help='Caption box border hex, no # (default: CCCCCC; "" = none)')
+    ap.add_argument('--italic', type=lambda v: v.lower() in ('1', 'true', 'yes', 'y'), default=True, help='Caption italic (default: true)')
+    ap.add_argument('--gap-emu', type=int, default=50000, help='EMU between picture and caption (default: 50000, about 0.05 in)')
+    ap.add_argument('--height-emu', type=int, default=400000, help='Nominal caption box height in EMU (default: 400000, about 0.44 in)')
+    # What gets a visible caption
+    ap.add_argument('--no-smartart', action='store_true', help='Do not caption PowerPoint icons inside SmartArt (on by default)')
+    ap.add_argument('--bg-repeat-threshold', type=int, default=4, help='An image on >= this many slides is a template background: no visible caption, and not a placement obstacle. Alt-text still follows its caption. Default 4; 0 disables.')
+    # Optional checks (off by default since v0.6.0)
+    ap.add_argument('--spellcheck', action='store_true', help='Flag suspected misspellings in captions and slide text to qc/<deck>_spellcheck.csv (needs pyspellchecker). Never edits anything.')
+    ap.add_argument('--dateqc', action='store_true', help='Flag dates, doubled words and leftover template text to qc/<deck>_qc.csv. Never edits anything.')
     ap.add_argument('--quiet', action='store_true', help='Suppress per-deck progress lines')
-    # QC is ON BY DEFAULT (spell-check + name-verify tagging + date/template QC).
-    ap.add_argument('--quick', action='store_true', help='Captioning ONLY — skip ALL QC (spell-check + date/template scan). Use when you explicitly do not want QC.')
-    ap.add_argument('--no-spellcheck', action='store_true', help='Disable just the spell-check pass (date/template QC still runs unless --quick).')
-    ap.add_argument('--no-dateqc', action='store_true', help='Disable just the date/doubled-word/leftover-template scan (spell-check still runs unless --quick).')
-    ap.add_argument('--spellcheck', action='store_true', help=argparse.SUPPRESS)  # back-compat no-op: spell-check is now default-on
-    args = ap.parse_args()
-    # Default-on QC with granular + master (--quick) toggles.
-    qc_on = not args.quick
-    do_spell = qc_on and not args.no_spellcheck
-    do_dateqc = qc_on and not args.no_dateqc
+    # Accepted for scripts written for v0.5 and earlier; they change nothing now.
+    for old in ('--quick', '--no-spellcheck', '--no-dateqc'):
+        ap.add_argument(old, action='store_true', help=argparse.SUPPRESS)
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
+    do_spell = args.spellcheck
+    do_dateqc = args.dateqc
 
     work = os.path.abspath(args.work_dir)
-    with open(os.path.join(work, 'manifest.json')) as f:
+    manifest_path = os.path.join(work, 'manifest.json')
+    if not os.path.exists(manifest_path):
+        print(f"ERROR: {manifest_path} not found. Run extract_images.py first.")
+        sys.exit(2)
+    with open(manifest_path, encoding='utf-8') as f:
         manifest = json.load(f)
     captions_path = os.path.join(work, 'captions.json')
     if not os.path.exists(captions_path):
-        print(f"ERROR: {captions_path} not found. Write it after reading images via Read tool.")
+        print(f"ERROR: {captions_path} not found. Write it after reading the images.")
         sys.exit(2)
-    with open(captions_path) as f:
+    with open(captions_path, encoding='utf-8') as f:
         captions = json.load(f)
 
     captioned_dir = os.path.join(work, 'captioned_decks')
@@ -1483,12 +1308,10 @@ def main():
         'bg_color': args.bg_color, 'border_color': args.border_color,
     }
     sp_engine, sp_wl, sp_status = init_spellcheck(do_spell)
-    # FAIL LOUD: spell-check is default-on; a missing optional dep must NOT
-    # silently no-op (the 2026-05-18 silent-skip hiccup). Captioning still
-    # proceeds, but we banner it, drop a marker, and exit non-zero.
     spellcheck_degraded = do_spell and sp_status == 'unavailable'
     opts = {
         'dry_run': args.dry_run, 'update_existing': args.update_existing,
+        'overwrite_output': args.overwrite_output,
         'force_overwrite_edits': args.force_overwrite_edits,
         'gap_emu': args.gap_emu, 'height_emu': args.height_emu,
         'caption_smartart': not args.no_smartart and not args.descr_only,
@@ -1502,45 +1325,33 @@ def main():
     }
 
     if args.dry_run:
-        print("=== DRY RUN — no .pptx files will be modified ===")
-    if args.quick:
-        print("=== --quick: captioning ONLY, all QC skipped by request ===")
+        print("=== DRY RUN: no .pptx will be modified ===")
     if spellcheck_degraded:
         os.makedirs(qc_dir, exist_ok=True)
-        with open(os.path.join(qc_dir, 'SPELLCHECK_NOT_RUN.txt'), 'w') as mf:
-            mf.write("Spell-check is default-ON but pyspellchecker is NOT importable "
-                     "in the Python that ran apply_captions.py.\n"
-                     "Captions were applied; SPELL-CHECK DID NOT RUN.\n"
-                     "Fix: run via a Python with pyspellchecker installed, or pass "
-                     "--no-spellcheck / --quick to acknowledge skipping it.\n")
-        print("*" * 72)
-        print("*** ERROR: spell-check is ON by default but pyspellchecker is NOT")
-        print("*** installed in this Python. Captions WILL be applied, but the")
-        print("*** spell-check DID NOT RUN. Marker: qc/SPELLCHECK_NOT_RUN.txt")
-        print("*** Re-run with pyspellchecker available, or pass --no-spellcheck")
-        print("*** / --quick to explicitly proceed without it. (exit code 3)")
-        print("*" * 72)
+        with open(os.path.join(qc_dir, 'SPELLCHECK_NOT_RUN.txt'), 'w', encoding='utf-8') as mf:
+            mf.write("--spellcheck was asked for, but pyspellchecker is not installed in the "
+                     "Python that ran apply_captions.py. Captions were applied; the spell-check "
+                     "did not run. Install it (python3 -m pip install pyspellchecker) and re-run.\n")
+        print("*** --spellcheck: pyspellchecker is not installed, so the spell-check did NOT run.")
+        print("*** Captions are applied. Marker: qc/SPELLCHECK_NOT_RUN.txt (exit code 3)")
     elif opts['spellcheck']:
-        print(f"=== spell-check ON (default; FLAG-ONLY, whitelist={len(sp_wl)} "
-              "terms): captions + slide text scanned; qc/<deck>_spellcheck.csv "
-              "emitted; NO .pptx edited, NO auto-correction ===")
+        print(f"=== spell-check ON (flag-only, whitelist={len(sp_wl)} terms): qc/<deck>_spellcheck.csv ===")
     if opts['dateqc']:
-        print("=== date/template QC ON (default; FLAG-ONLY): "
-              "qc/<deck>_qc.csv emitted ===")
-
+        print("=== date/template QC ON (flag-only): qc/<deck>_qc.csv ===")
     if opts['write_descr']:
-        mode_label = 'alt-text ONLY (no visible captions)' if opts['descr_only'] \
-            else 'visible captions + alt-text'
-        print(f"=== WCAG alt-text (descr) ON — {mode_label}; preserve-by-default"
-              f"{'; autogen replacement ON' if opts['replace_autogen_descr'] else ''}"
-              " — audit/<deck>_descr_audit.csv ===")
+        mode_label = ('alt-text ONLY (no visible captions)' if opts['descr_only']
+                      else 'visible captions + alt-text')
+        print(f"=== alt-text (descr) ON: {mode_label}; existing alt-text kept"
+              f"{'; file-name / auto-generated alt-text replaced' if opts['replace_autogen_descr'] else ''}"
+              " ===")
 
-    total_added = total_skipped = total_pics = total_removed = total_errored = 0
-    total_spell = total_qc = total_verify = total_preserved = 0
+    total_removed = total_errored = 0
+    total_spell = total_qc = total_verify = 0
     decks_with_errors = []
-    decks_refused = []           # already captioned and no --update-existing (v0.5.0)
-    action_counter = Counter()   # categorized coverage across all decks
-    descr_counter = Counter()    # v0.3 alt-text action tally across all decks
+    decks_refused = []           # already captioned and no --update-existing (exit 4)
+    decks_edited = []            # output changed since captioner wrote it (exit 7)
+    action_counter = Counter()   # audit actions across all decks
+    descr_counter = Counter()    # alt-text actions across all decks
     for i, (deck_name, deck_info) in enumerate(manifest.items(), 1):
         if 'error' in deck_info:
             total_errored += 1
@@ -1554,106 +1365,86 @@ def main():
             decks_refused.append(deck_name)
             print(f"[{i}/{len(manifest)}] {deck_name:<35} REFUSED: {e}")
             continue
+        except OutputEditedError as e:
+            decks_edited.append(deck_name)
+            print(f"[{i}/{len(manifest)}] {deck_name:<35} REFUSED: {e}")
+            continue
         except Exception as e:
             total_errored += 1
             decks_with_errors.append(deck_name)
             if not args.quiet:
-                print(f"[{i}/{len(manifest)}] {deck_name:<35} ERROR: {type(e).__name__}: {str(e)[:60]}")
+                print(f"[{i}/{len(manifest)}] {deck_name:<35} ERROR: {type(e).__name__}: {str(e)[:120]}")
             continue
         rows = result['rows']
-        action_counter.update(r['action'] for r in rows)
+        deck_counter = Counter(r['action'] for r in rows)
+        action_counter.update(deck_counter)
         descr_counter.update(r['action'] for r in result.get('descr_rows', []))
-        added = sum(1 for r in rows if r['action'].startswith('added') or r['action'] in ('fallback-above','fallback-bottom') or r['action'].startswith('dry-run-would'))
-        skipped = sum(1 for r in rows if r['action'].startswith('skipped'))
         if not args.quiet:
-            verb = 'would-add' if args.dry_run else 'added'
-            dst_label = os.path.basename(result['dst']) if result['dst'] else '(dry-run, no output)'
-            removed_note = f"  removed-prior:{result['n_caption_shapes_removed']}" if result['n_caption_shapes_removed'] else ''
-            print(f"[{i}/{len(manifest)}] {deck_name:<35} {added:>3}/{len(rows)} {verb}  {skipped:>3} skip{removed_note}  -> {dst_label}")
-        total_added += added; total_skipped += skipped; total_pics += len(rows)
+            t = tally_actions(deck_counter)
+            verb = 'would place' if args.dry_run else 'placed'
+            dst_label = os.path.basename(result['dst']) if result['dst'] else '(dry run, no output)'
+            removed_note = (f"  removed-prior:{result['n_caption_shapes_removed']}"
+                            if result['n_caption_shapes_removed'] else '')
+            print(f"[{i}/{len(manifest)}] {deck_name:<35} {t['placed']:>3}/{len(rows)} {verb}"
+                  f"  {t['no_slot']:>2} no-slot{removed_note}  -> {dst_label}")
         total_removed += result['n_caption_shapes_removed']
-        total_preserved += result.get('n_preserved_edits', 0)
         sr = result.get('spell_rows', [])
         total_spell += len(sr)
         total_verify += sum(1 for r in sr if r.get('verify_name'))
         total_qc += len(result.get('qc_rows', []))
 
+    t = tally_actions(action_counter)
     print(f"\n{'='*72}")
-    print(f"TOTAL: {total_added}/{total_pics} captions {'would be added (dry-run)' if args.dry_run else 'added'}, {total_skipped} skipped, {total_errored} deck-level errors")
+    print(f"TOTAL: {t['placed']} visible captions {'would be placed (dry run)' if args.dry_run else 'placed'}, "
+          f"{t['no_slot']} pictures with no clean slot, {total_errored} deck-level errors")
     if total_removed:
-        print(f"Prior captioner shapes removed (idempotency): {total_removed}")
-    if total_preserved:
-        print(f"Instructor-edited captions PRESERVED (not overwritten): {total_preserved} "
-              "— pass --force-overwrite-edits to replace them instead.")
+        print(f"Earlier captioner captions removed (--update-existing): {total_removed}")
     if opts['spellcheck']:
-        print(f"Spell-check flags (review only, no edits made): {total_spell} "
-              f"— see qc/<deck>_spellcheck.csv in {qc_dir}")
+        print(f"Spell-check flags (review only, nothing edited): {total_spell}; see {qc_dir}")
         if total_verify:
-            print(f"  ↳ {total_verify} are likely PROPER NOUNS (verify_name=True): "
-                  "web-verify the canonical spelling BEFORE presenting as a fix "
-                  "(see SKILL.md “Name verification”).")
+            print(f"  {total_verify} look like proper nouns: check the spelling at a source "
+                  "before suggesting a fix.")
     if opts['dateqc']:
-        print(f"Date/template QC flags (review only): {total_qc} "
-              f"— see qc/<deck>_qc.csv in {qc_dir}")
+        print(f"Date/template flags (review only): {total_qc}; see {qc_dir}")
     if spellcheck_degraded:
-        print("SPELL-CHECK DID NOT RUN — pyspellchecker missing "
-              "(qc/SPELLCHECK_NOT_RUN.txt). See banner above.")
+        print("SPELL-CHECK DID NOT RUN: pyspellchecker missing (qc/SPELLCHECK_NOT_RUN.txt).")
     if decks_with_errors:
         print(f"Decks with errors: {decks_with_errors}")
     if not args.dry_run:
         print(f"Captioned decks: {captioned_dir}")
     print(f"Audit CSVs:      {audit_dir}")
-    if do_spell or do_dateqc:
-        print(f"QC CSVs:         {qc_dir}")
 
-    # ---- Categorized coverage report (v0.2.2) --------------------------------
-    # Separate a REAL accessibility gap ("no clean slot" — picture left
-    # uncaptioned) from a NON-gap (decorative / text-only SmartArt) so the
-    # operator can report coverage honestly instead of a single lumped "skipped".
-    def _sum(*prefixes_or_exact):
-        n = 0
-        for act, cnt in action_counter.items():
-            a = act.replace('dry-run-would-', '')
-            if a in prefixes_or_exact:
-                n += cnt
-        return n
-    placed = _sum('added', 'fallback-above', 'fallback-bottom', 'added-smartart-icon')
-    no_slot = _sum('overlay-fullbleed', 'flagged-no-slot',
-                   'flagged-self-check-text-overlap', 'flagged-self-check-footer',
-                   'flagged-self-check-caption-overlap', 'flagged-self-check-in-picture',
-                   'flagged-self-check-off-slide')   # real WCAG gap (incl. invariant skips)
-    decorative = _sum('skipped-decorative')                   # not a gap
-    decorative_bg = _sum('skipped-decorative-background')     # repeated template/background — not a gap
-    text_only_sa = _sum('skipped-smartart-text-only')         # not a gap (text already accessible)
-    errored_imgs = _sum('skipped-no-caption', 'skipped-linked-no-embed',
-                        'skipped-image-extract-failed')
+    # ---- Coverage report: a real gap (a picture left without a visible caption) is kept
+    # apart from decorative and text-only cases, which are not gaps.
     cov_path = os.path.join(work, 'coverage_report.csv')
-    with open(cov_path, 'w', newline='') as f:
+    with open(cov_path, 'w', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
         w.writerow(['category', 'count', 'is_accessibility_gap', 'note'])
-        w.writerow(['captions_placed', placed, 'no', 'visible caption added'])
-        w.writerow(['no_clean_slot', no_slot, 'YES',
-                    'picture left uncaptioned — no clean placement; needs human review'])
-        w.writerow(['decorative', decorative, 'no', 'classified decorative — intentionally uncaptioned'])
-        w.writerow(['decorative_background', decorative_bg, 'no',
-                    f'repeated background/template image (appears on >= bg-repeat-threshold slides) — intentionally uncaptioned'])
-        w.writerow(['smartart_text_only', text_only_sa, 'no',
-                    'text-only SmartArt — text already in the accessible layer'])
-        w.writerow(['extract_or_link_error', errored_imgs, 'maybe',
-                    'image could not be read/hashed — inspect'])
+        w.writerow(['captions_placed', t['placed'], 'no', 'visible caption added'])
+        w.writerow(['no_clean_slot', t['no_slot'], 'YES',
+                    'no visible caption: no clean placement (flagged-* rows); needs human review'])
+        w.writerow(['decorative', t['decorative'], 'no', 'classified decorative; intentionally uncaptioned'])
+        w.writerow(['decorative_background', t['decorative_bg'], 'no',
+                    'image on >= bg-repeat-threshold slides; no visible caption'])
+        w.writerow(['smartart_text_only', t['text_only_sa'], 'no',
+                    'text-only SmartArt; text already in the accessible layer'])
+        w.writerow(['descr_only', t['descr_only'], 'no',
+                    'alt-text-only run (--descr-only); no visible caption by request'])
+        w.writerow(['extract_or_link_error', t['errored'], 'maybe',
+                    'image could not be read/hashed, or has no caption in captions.json'])
         for act, cnt in sorted(action_counter.items()):
             w.writerow([f'raw:{act}', cnt, '', ''])
     print(f"Coverage report: {cov_path}")
-    print(f"  captions placed: {placed} | no-clean-slot (REAL gap, flagged): {no_slot} "
-          f"| decorative: {decorative} | repeated-background: {decorative_bg} | text-only SmartArt: {text_only_sa}"
-          + (f" | extract/link errors: {errored_imgs}" if errored_imgs else ""))
-    if no_slot:
-        print(f"  ⚠ Report to stakeholders: {no_slot} pictures have NO visible caption "
-              "(no clean placement slot) — see overlay-fullbleed/flagged-no-slot audit rows.")
+    print(f"  captions placed: {t['placed']} | no-clean-slot (REAL gap): {t['no_slot']} "
+          f"| decorative: {t['decorative']} | repeated-background: {t['decorative_bg']} "
+          f"| text-only SmartArt: {t['text_only_sa']}"
+          + (f" | alt-text only: {t['descr_only']}" if t['descr_only'] else "")
+          + (f" | errors/no caption: {t['errored']}" if t['errored'] else ""))
+    if t['no_slot']:
+        print(f"  ! {t['no_slot']} pictures have NO visible caption (no clean slot): see the "
+              "flagged-* rows in the audit CSV.")
     if opts['write_descr'] and descr_counter:
-        # v0.3 alt-text sub-states — reported DISTINCTLY, never collapsed into
-        # one "covered" percentage (preserved unknown-provenance descr must stay
-        # visible, not be laundered into newly-authored coverage numbers).
+        # Alt-text sub-states, reported separately: kept alt-text is never counted as authored.
         def _dsum(*acts):
             return sum(cnt for a, cnt in descr_counter.items()
                        if a.replace('dry-run-would-', '') in acts)
@@ -1661,23 +1452,30 @@ def main():
                        'descr-updated', 'descr-replaced-autogen')
         d_ours = _dsum('descr-unchanged')
         d_pre = _dsum('descr-preserved-pre-existing')
+        d_auto = _dsum('descr-preserved-autogen')
         d_edit = _dsum('descr-preserved-hand-edit')
         d_dec = _dsum('descr-decorative-marked', 'descr-decorative-marked-forced',
-                      'descr-decorative-replaced-autogen',
-                      'descr-decorative-unchanged')
+                      'descr-decorative-replaced-autogen', 'descr-decorative-unchanged')
         d_none = _dsum('descr-skipped-no-caption')
         d_fail = _dsum('descr-skipped-resolve-failed')
         print(f"Alt-text (descr): authored/updated={d_auth} unchanged-ours={d_ours} "
-              f"decorative-marked={d_dec} | preserved pre-existing (unknown "
-              f"provenance, NOT newly-authored)={d_pre} preserved hand-edit={d_edit} "
+              f"decorative-marked={d_dec} | kept existing={d_pre} kept hand-edit={d_edit} "
               f"| no-caption={d_none}"
-              + (f" | RESOLVE-FAILED={d_fail} ⚠ (element pairing refused — inspect)"
-                 if d_fail else ""))
+              + (f" | RESOLVE-FAILED={d_fail} (pairing refused; inspect)" if d_fail else ""))
+        if d_auto:
+            print(f"  ! {d_auto} pictures kept alt-text that looks auto-generated (a file name or "
+                  "Office's 'Description automatically generated'). A screen reader reads it "
+                  "aloud as is. Re-run with --replace-autogen-descr to replace it.")
     if decks_refused:
-        print(f"REFUSED (already captioned; re-run with --update-existing to replace): {decks_refused}")
+        print(f"REFUSED (already captioned; pass --update-existing to replace): {decks_refused}")
+    if decks_edited:
+        print(f"REFUSED (output changed since captioner wrote it; a copy was kept; pass "
+              f"--overwrite-output to rebuild): {decks_edited}")
     print(f"{'='*72}")
     if decks_refused:
         sys.exit(EXIT_ALREADY_CAPTIONED)
+    if decks_edited:
+        sys.exit(EXIT_OUTPUT_EDITED)
     if spellcheck_degraded:
         sys.exit(3)
 

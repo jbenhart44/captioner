@@ -9,7 +9,8 @@ changes most prone to silent regression:
   - every text frame (not just placeholders) treated as an obstacle
   - caption height estimate growing with text length
   - the pre-write invariant predicates (text overlap, in-picture, off-slide)
-  - edit-aware caption removal (a human's hand-edits are preserved)
+  - the shared placement gate, one case per pattern (v0.6.0)
+  - the coverage tally: every placement action counted, every flagged-* a gap (v0.6.0)
 """
 import os
 import sys
@@ -50,24 +51,6 @@ def test_2d_clearance():
     # placed-caption rect stored as (L,T,R,B) is now detected when overlapping.
     placed = (1_000_000, 5_050_000, 3_000_000, 5_450_000)  # L,T,R,B overlapping cap
     check("placed-cap overlap blocks (strict)", not g.clear_all_obstacles_2d(cap, [placed], vfrac=0.02))
-
-
-def test_body_rects_full():
-    print("Body obstacle rects carry horizontal extent:")
-    prs = Presentation()
-    slide = prs.slides.add_slide(prs.slide_layouts[1])  # title+content
-    body = None
-    for ph in slide.placeholders:
-        if ph.placeholder_format.idx != 0:  # not the title
-            body = ph
-            break
-    ok = body is not None
-    if ok:
-        body.left, body.top, body.width, body.height = Emu(1_000_000), Emu(2_000_000), Emu(4_000_000), Emu(1_500_000)
-        body.text_frame.text = "some body text"
-        rects = g.slide_body_obstacle_rects(slide)
-        ok = len(rects) == 1 and len(rects[0]) == 4 and rects[0][2] > rects[0][0]
-    check("body rect is 4-tuple with width", ok)
 
 
 def test_text_obstacle_rects_catches_textbox():
@@ -117,39 +100,53 @@ def test_pre_write_invariant_predicates():
     check("off-slide detected", not (off[0] >= 0 and off[1] >= 0 and off[2] <= slide_w and off[3] <= slide_h))
 
 
-def test_edit_aware_removal():
-    print("Edit-aware caption removal:")
-    prs = Presentation()
-    slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
-    # two captioner-named caption boxes
-    tb1 = slide.shapes.add_textbox(Emu(0), Emu(0), Emu(1_000_000), Emu(300_000))
-    tb1._element.nvSpPr.cNvPr.set('name', f"{ac.CAPTION_SHAPE_NAME_PREFIX}aaaaaaaaaaaa")
-    tb1.text_frame.text = "Photo: original caption"
-    tb2 = slide.shapes.add_textbox(Emu(0), Emu(400_000), Emu(1_000_000), Emu(300_000))
-    tb2._element.nvSpPr.cNvPr.set('name', f"{ac.CAPTION_SHAPE_NAME_PREFIX}bbbbbbbbbbbb")
-    tb2.text_frame.text = "HAND EDITED THIS"
-    oracle = {"aaaaaaaaaaaa": "Photo: original caption",
-              "bbbbbbbbbbbb": "Photo: machine caption b"}  # b was edited
-    n_rm, n_pres = ac.remove_previous_caption_shapes(slide, oracle=oracle)
-    check("unedited removed, edited preserved", n_rm == 1 and n_pres == 1)
-    # force overwrite removes both (need fresh slide since one was removed)
-    prs2 = Presentation()
-    s2 = prs2.slides.add_slide(prs2.slide_layouts[6])
-    for nm, txt in (("aaaaaaaaaaaa", "Photo: original caption"), ("bbbbbbbbbbbb", "EDITED")):
-        t = s2.shapes.add_textbox(Emu(0), Emu(0), Emu(1_000_000), Emu(300_000))
-        t._element.nvSpPr.cNvPr.set('name', f"{ac.CAPTION_SHAPE_NAME_PREFIX}{nm}")
-        t.text_frame.text = txt
-    n_rm2, n_pres2 = ac.remove_previous_caption_shapes(s2, oracle=oracle, force_overwrite_edits=True)
-    check("force-overwrite removes edited too", n_rm2 == 2 and n_pres2 == 0)
+def test_shared_gate():
+    print("Shared placement gate (one definition for apply, verify and fix):")
+    W, H = 9_144_000, 6_858_000
+    footer = 6_400_000
+    cap = (1_000_000, 4_000_000, 4_000_000, 4_400_000)   # L,T,R,B, 3.3in x 0.44in
+    base = dict(text_rects=[], footer_top=footer, pic_rects=[], other_caps=[],
+                slide_w=W, slide_h=H)
+    def gate(rect=cap, name="captioner_caption_aaaaaaaaaaaa", text="Photo: a cat.", font=10, **kw):
+        args = dict(base); args.update(kw)
+        return g.caption_gate_defects(rect, name, text, font, **args)
+    check("clean caption passes", gate() == [])
+    check("T: covering text", "T" in gate(text_rects=[(1_500_000, 4_100_000, 3_000_000, 4_500_000)]))
+    check("B: into the footer clearance", "B" in gate(footer_top=4_420_000))
+    pic = (900_000, 3_900_000, 4_100_000, 4_500_000)
+    check("C: inside a picture", "C" in gate(pic_rects=[pic]))
+    check("C: a band caption may sit in its picture",
+          "C" not in gate(name="captioner_capband_aaaaaaaaaaaa", pic_rects=[(0, 0, 9_000_000, 6_000_000)]))
+    check("E: on another caption", "E" in gate(other_caps=[(1_200_000, 4_100_000, 3_800_000, 4_500_000)]))
+    check("O: longest word wider than the box at the real font size",
+          "O" in gate(text="Illustration: a cat.", font=48) and "O" not in gate(text="Illustration: a cat.", font=10))
+    check("P: a band burying a small picture",
+          "P" in gate(rect=(100_000, 500_000, 900_000, 900_000), name="captioner_capband_aaaaaaaaaaaa",
+                      pic_rects=[(100_000, 100_000, 900_000, 900_000)]))
+    check("S: off the slide", "S" in gate(rect=(8_000_000, 4_000_000, 9_500_000, 4_400_000)))
+
+
+def test_tally_actions():
+    print("Coverage tally counts every placement action (review Fix 7):")
+    from collections import Counter
+    acts = Counter({"added": 1, "inside-bottom": 1, "fallback-above": 1, "side-right": 1,
+                    "side-left": 1, "added-smartart-icon": 1,
+                    "flagged-no-slot": 1, "flagged-self-check-overflow": 1,
+                    "dry-run-would-flagged-no-slot": 1, "dry-run-would-inside-bottom": 1,
+                    "skipped-decorative": 1, "skipped-descr-only": 2})
+    t = ac.tally_actions(acts)
+    check("tally counts every placed action (band and side captions included)", t["placed"] == 7)
+    check("tally counts every flagged-* as a gap, and a dry-run no-slot is not placed", t["no_slot"] == 3)
+    check("tally keeps decorative and alt-text-only apart", t["decorative"] == 1 and t["descr_only"] == 2)
 
 
 if __name__ == "__main__":
     test_2d_clearance()
-    test_body_rects_full()
     test_text_obstacle_rects_catches_textbox()
     test_estimate_caption_height_grows()
     test_pre_write_invariant_predicates()
-    test_edit_aware_removal()
+    test_shared_gate()
+    test_tally_actions()
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED: {FAILS}")

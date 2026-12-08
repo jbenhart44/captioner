@@ -169,7 +169,7 @@ def main():
             print(f"           {info['n_slides']:>3} slides  {info['n_pictures']:>3} pics  {info['n_unique_images']:>3} unique{extra}")
 
     out = os.path.join(work, 'manifest.json')
-    with open(out, 'w') as f:
+    with open(out, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2)
 
     n_ok = sum(1 for v in manifest.values() if 'error' not in v)

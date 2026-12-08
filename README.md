@@ -8,7 +8,7 @@ Captioner inserts a short (5–15 word) italic caption directly below every pict
 
 With `--write-descr` (opt-in), captioner also authors the OOXML `descr` attribute — the alt-text a screen reader announces — for pictures that have none, while *preserving* any alt-text a deck already carries and marking decorative images as decorative. Writing that attribute fills a required field; it does **not** by itself certify WCAG 2.1 conformance, and the authored wording is **not** independently verified — review it before you rely on it.
 
-Each run is non-destructive (the source `.pptx` is preserved untouched), idempotent (re-runs replace prior captions cleanly), and produces a per-deck audit CSV recording the exact action taken on every shape.
+Each run is non-destructive (the source `.pptx` is never changed) and produces a per-deck audit CSV recording the exact action taken on every picture. A run never captions a deck twice, and never overwrites a captioned deck you have edited since (it keeps your copy and stops).
 
 ## Works across every discipline
 
@@ -29,7 +29,7 @@ modified**. Each run **writes** into a working directory you choose:
 
 - a new captioned copy at `<work_dir>/captioned_decks/<deck>_captioned.pptx`
 - a per-deck audit trail at `<work_dir>/audit/<deck>_audit.csv` (plus `<deck>_descr_audit.csv` when you pass `--write-descr`)
-- with the default QC pass, flag-only quality-check files at `<work_dir>/qc/<deck>_spellcheck.csv` and `<work_dir>/qc/<deck>_qc.csv`
+- with the optional `--spellcheck` / `--dateqc` checks, flag-only files at `<work_dir>/qc/<deck>_spellcheck.csv` and `<work_dir>/qc/<deck>_qc.csv`
 
 The installer itself touches exactly one path on your system, `~/.claude/skills/captioner` (or
 `$CLAUDE_SKILLS_DIR/captioner`), and announces what it is about to do there before it acts (see
@@ -41,24 +41,36 @@ Captioner is a **Claude Code skill**. The caption-generation step uses Claude Co
 
 - [Claude Code](https://www.anthropic.com/claude-code) (provides the vision capability the workflow depends on)
 - Python 3.9+
-- `python-pptx`, `lxml`, `Pillow`, and `pyspellchecker` — all in `requirements.txt` (the installer checks each one and tells you if any is missing)
+- `python-pptx`, `lxml` and `Pillow`, listed in `requirements.txt` (the installer checks each one and prints the install command if any is missing). `pyspellchecker` is optional, only for `--spellcheck`.
 
-## Install (one command)
+## Install
 
-Open your Terminal and run this — it downloads the v0.5.0 release, installs the dependencies, and
-sets captioner up:
+Open Terminal (macOS or Linux) and run these three lines. They download the v0.6.0 release,
+install captioner into Claude Code, and check its Python packages:
 
 ```bash
-curl -L https://github.com/jbenhart44/captioner/releases/download/v0.5.0/captioner-0.5.0.zip -o captioner.zip \
-  && unzip -o captioner.zip && cd captioner-0.5.0 \
-  && pip install -r requirements.txt && bash install.sh
+curl -L https://github.com/jbenhart44/captioner/releases/download/v0.6.0/captioner-0.6.0.zip -o captioner.zip
+unzip -o captioner.zip
+bash captioner-0.6.0/install.sh
 ```
 
-**Where it lands:** the installer symlinks captioner into your Claude Code skills directory at
-`~/.claude/skills/captioner` (or `$CLAUDE_SKILLS_DIR/captioner`) — that one path is all it touches,
-and it prints exactly what it does before it acts. The download itself unzips into a
-`captioner-0.5.0/` folder in whatever directory you ran the command from; you can keep or delete
-that folder afterward (the working install lives in the skills directory).
+**Where it lands:** the installer copies captioner to `~/.claude/skills/captioner` (or
+`$CLAUDE_SKILLS_DIR/captioner`). That one path is all it touches, and it prints what it will do
+before it acts. Once it finishes you can delete `captioner.zip` and the `captioner-0.6.0/` folder.
+
+**If it reports a missing package,** run the command it prints, which is:
+
+```bash
+python3 -m pip install -r captioner-0.6.0/requirements.txt
+```
+
+If pip refuses with `externally-managed-environment` (Homebrew Python, some Linux systems), add
+`--user --break-system-packages` to that command, or install the packages into a virtual
+environment and tell Claude which `python3` to use.
+
+**Windows:** not tested. Claude Code on Windows runs commands in Git Bash, where the three lines
+above should work. Without Git Bash, unzip the release, copy the `captioner-0.6.0` folder to
+`%USERPROFILE%\.claude\skills\captioner`, and run `py -m pip install -r requirements.txt` in it.
 
 **Then restart Claude Code and use it:**
 
@@ -66,39 +78,34 @@ that folder afterward (the working install lives in the skills directory).
 /captioner <path-to-your-deck.pptx-or-a-folder-of-decks>
 ```
 
-Add `--write-descr` to also write screen-reader alt-text, or `--descr-only` for alt-text with no
-visible captions. Captioner reads your `.pptx` and writes a **new** captioned copy plus an audit CSV
-into a working folder — **your original file is never changed.**
+Captioner asks whether you want screen-reader alt-text, visible captions, or both, then writes a
+**new** captioned copy plus an audit CSV into a working folder. **Your original file is never changed.**
 
-> **Installing with Claude Code itself?** Just tell Claude: *"install captioner from
-> https://github.com/jbenhart44/captioner — run the one-command install from the README."*
-> Claude will run the `curl … && … && bash install.sh` line above for you.
+> **Installing with Claude Code itself?** Tell Claude: *"install captioner from
+> https://github.com/jbenhart44/captioner using the Install steps in the README."*
 
-> Prefer git? `git clone https://github.com/jbenhart44/captioner.git && cd captioner && git checkout v0.5.0 && pip install -r requirements.txt && bash install.sh` works too.
+> **Prefer git?** `git clone https://github.com/jbenhart44/captioner.git && cd captioner && git checkout v0.6.0 && bash install.sh`.
+> From a git checkout the installer links to the checkout instead of copying it, so keep the
+> folder: deleting it removes the skill.
 
 ### Updating to a new version
 
-```bash
-cd captioner
-git fetch --tags
-git checkout <new-version-tag>      # e.g. v0.5.0 — replace with the version you want
-pip install -r requirements.txt     # re-run: cheap, and a version bump can add a dependency
-bash install.sh                     # safe to re-run — a same-target relink just prints "nothing to do"
-```
-
-Then restart Claude Code. Stay on a tagged release — do not run `git checkout main` or
-`git pull`, which can pull unreleased work instead of a stable version.
+Run the Install steps again with the new version number; the installer replaces the old copy.
+From a git checkout: `git fetch --tags && git checkout <new-tag> && bash install.sh`. Then restart
+Claude Code. Stay on a tagged release, not `main`.
 
 ## Quick start
 
 ```bash
 python3 tests/test_smoke.py          # extract -> apply --dry-run on the bundled synthetic deck
-python3 tests/test_descr_writer.py   # alt-text engine: preserve-by-default, decorative marking, coverage gate
-python3 tests/test_placement.py      # placement and safety: 2D clearance, footer, edit-aware re-runs
+python3 tests/test_descr_writer.py   # alt-text: keep-by-default, file-name alt-text, decorative marking, coverage gate
+python3 tests/test_placement.py      # placement: 2D clearance, the shared gate, coverage counts
+python3 tests/test_rerun.py          # re-runs: never duplicate captions, never overwrite an edited output
+python3 tests/test_gate.py           # apply, verify.py and fix_captions.py --verify agree
 python3 tests/mutation_check.py      # proves each suite catches the defect it guards
 ```
 
-None of these needs Claude Code or a network connection. CI runs all four on Linux and macOS, Python 3.9 and 3.12, on every push to `main` and every pull request.
+None of these needs Claude Code or a network connection. CI runs all six on Linux and macOS, Python 3.9 and 3.12, on every push to `main` and every pull request.
 
 In Claude Code, point the skill at a deck or a folder of decks:
 
@@ -107,7 +114,7 @@ In Claude Code, point the skill at a deck or a folder of decks:
 /captioner ~/lectures/            # every .pptx in the folder
 ```
 
-You get back: `<deck>_captioned.pptx` files plus a per-deck `<deck>_audit.csv`.
+You get back: `<deck>_captioned.pptx` files, a per-deck `<deck>_audit.csv`, and a `coverage_report.csv`.
 
 ### Correcting captions after review
 When a reviewer flags a specific slide — *"slide 5's box is too big"*, *"slide 12's caption overlaps the photo"*, *"slide 3's caption is wrong"* — fix it in place by slide number, without re-captioning the deck:
@@ -120,49 +127,13 @@ python3 scripts/fix_captions.py mydeck_captioned.pptx \
   --verify
 ```
 
-Run with `--dry-run` first to preview. Each geometry change is re-checked against the placement rules and refused if it would create an overlap (override with `--force`). The deck is backed up to `<deck>.pptx.bak.pptx` before the first write. See [`SKILL.md`](SKILL.md) for the full review-note → fix table and iteration loop.
+Run with `--dry-run` first to preview. Each change is re-checked with the same gate `verify.py` uses and refused if it would create a defect (override with `--force`). The deck is backed up to `<deck>.pptx.bak.pptx` before the first write. A later captioner run will not overwrite a corrected deck: it keeps your copy and stops. See [`SKILL.md`](SKILL.md) for the review-note → fix table.
 
 ## Usage
 
-The full workflow (extract → read → caption → dry-run audit → apply → verify) and every CLI flag is documented in [`SKILL.md`](SKILL.md). Run a dry run first to review the audit CSV before any deck is modified.
-
-<details>
-<summary>CLI flag reference</summary>
-
-### `extract_images.py`
-| Flag | Default | Effect |
-|---|---|---|
-| `--context "<text>"` | empty | Deck-level context recorded in the manifest to bias caption generation |
-
-### `apply_captions.py`
-| Flag | Default | Effect |
-|---|---|---|
-| `--dry-run` | off | Emits the audit CSV; does NOT modify any `.pptx` |
-| `--font-name` | Calibri | Caption font family |
-| `--font-size` | 10 | Caption font size (pt) |
-| `--font-color` | 333333 | Caption hex color (no `#`) |
-| `--bg-color` | FFFFFF | Caption text-box fill (white card; `""` to disable) |
-| `--border-color` | CCCCCC | Caption box border (`""` to disable) |
-| `--italic` | true | Italic on/off |
-| `--gap-emu` | 50000 | EMU between picture and caption |
-| `--height-emu` | 400000 | Caption box height (EMU) |
-| `--update-existing` | off | Strip prior captioner shapes before re-applying (idempotent re-run) |
-| `--no-smartart` | off | Disable SmartArt icon captioning |
-| `--quiet` | off | Suppress per-deck progress |
-
-### `fix_captions.py` (per-slide in-place corrections)
-| Flag | Effect |
-|---|---|
-| `--slide N` | Open a correction group for slide N (required, repeatable; flags reset per group) |
-| `--which N` / `--hash HEX` | Target the Nth caption (top-to-bottom) / the caption for a given image hash |
-| `--shrink-box` / `--height(-in)` / `--width(-in)` | Resize the caption box |
-| `--move below\|above\|left\|right\|bottom` / `--nudge-x` / `--nudge-y` | Reposition the caption |
-| `--font-size` / `--font-color` / `--italic` / `--font-name` | Restyle the caption text |
-| `--bg-color ""` / `--border-color ""` | Make the caption card 100% transparent (true `noFill`) |
-| `--text "..."` | Replace the caption wording |
-| `--dry-run` / `--force` / `--no-backup` / `--verify` | Preview / override defect refusal / skip backup / re-scan after saving |
-
-</details>
+The full workflow (extract → read → caption → dry run → apply → verify → correct) and the one flag
+table are in [`SKILL.md`](SKILL.md); every script also prints its flags with `--help`. Run a dry run
+first to review the audit CSV before any deck is written.
 
 ## Capabilities
 
@@ -170,18 +141,18 @@ The full workflow (extract → read → caption → dry-run audit → apply → 
 2. **Category-aware prefixes** — distinguishes `Photo:`, `Illustration:`, `Diagram:`, `Chart:`, `Screenshot:`, `Logo:`, `Map:`, `Icon:` from visual context.
 3. **Vision reads in-image text** — reproduces typography rendered as part of an image (a warning sign, a code screenshot).
 4. **White-card background fill** — captions stay legible on any slide background, including dark section dividers.
-5. **Text-aware 2D placement — captions never cover text.** Every text frame (title, body, plain text boxes) is a 2D obstacle the caption routes around: below the picture → above it → a band tucked into the picture's own bottom strip → otherwise the picture is left uncaptioned and flagged. Two captions never touch, a caption never lands inside a *different* picture, nothing intrudes the footer, and box height is sized to the rendered text so a label never spills onto its neighbor. The chosen placement is logged.
+5. **Text-aware 2D placement — captions never cover text.** Every text frame (title, body, plain text boxes) is a 2D obstacle the caption routes around: below the picture → a small band in the picture's own bottom strip → above it → beside it → otherwise the picture gets no visible caption and is flagged. Two captions never touch, a caption never lands inside a *different* picture, nothing intrudes the footer, and box height is sized to the rendered text so a label never spills onto its neighbor. The chosen placement is logged.
 6. **SmartArt per-icon captioning** — each embedded PowerPoint Icon gets its own caption from its SVG `id` metadata (no vision call).
-7. **Decorative-image triage** — repeating logos and bullet markers are flagged `[decorative]` and skipped.
+7. **Decorative-image triage** — bullet markers and dividers are marked `[decorative]`: no visible caption, and PowerPoint's decorative mark in the alt-text layer. A picture repeated on four or more slides gets no visible caption but still gets alt-text.
 8. **Text-only SmartArt skip** — diagrams whose only content is text labels are intentionally not captioned.
 9. **Deck-level context** — a free-text context string biases caption vocabulary toward the subject.
-10. **Audit CSV trail** — every action (`added`, `fallback-above`, `inside-bottom`, `overlay-fullbleed`, `flagged-no-slot`, `skipped-decorative`, `added-smartart-icon`, `skipped-smartart-text-only`, …) is logged.
-11. **Idempotent re-runs** — captioner shapes carry a content-hash name; `--update-existing` regenerates cleanly with no duplicates, and a re-run without it on an already-captioned deck is refused (exit 4) rather than captioning it twice.
-12. **Per-slide correction loop** — `fix_captions.py` turns a reviewer's plain-language notes into surgical, in-place fixes (resize, reposition, restyle, retext) by slide number, each re-checked against the placement rules, with `--dry-run` preview and `--verify` re-scan.
+10. **Audit CSV trail** — every action (`added`, `inside-bottom`, `fallback-above`, `side-right`, `flagged-no-slot`, `skipped-decorative`, `added-smartart-icon`, `skipped-descr-only`, …) is logged; [`SKILL.md`](SKILL.md) lists them all.
+11. **Safe re-runs** — captioner shapes carry a content-hash name. A run on an already-captioned deck is refused (exit 4) unless `--update-existing`, which replaces the old captions. A run that would rebuild over a captioned deck you edited is refused (exit 7) and keeps your copy.
+12. **Per-slide correction loop** — `fix_captions.py` turns a reviewer's plain-language notes into in-place fixes (resize, reposition, restyle, retext) by slide number, each re-checked with the same gate as `verify.py`, with `--dry-run` preview and `--verify` re-scan.
 
 ## What captioner does NOT do
 
-- Write alt-text by default, or overwrite existing alt-text — the OOXML `descr` field is authored only with `--write-descr`, and any alt-text a deck already has is preserved untouched.
+- Write alt-text unless asked (`--write-descr` or `--descr-only`), or overwrite alt-text a deck already has. The one exception is alt-text that is only a file name or Office's automatic text, replaced when you pass `--replace-autogen-descr`.
 - Certify WCAG conformance, or verify that the alt-text it authors is *correct* — it populates the field for images that lacked one; a human should review the wording. Pair it with a full alt-text review for WCAG 2.1 AA conformance.
 - Read off chart values — captions identify *what the picture is*, not what its data says.
 - Modify embedded charts, the slide master, or any non-Picture shape.
@@ -189,9 +160,9 @@ The full workflow (extract → read → caption → dry-run audit → apply → 
 
 ## Reliability
 
-What backs each run is the verification gate, not a track record. Every deck is checked by an independent verifier for six placement defect classes — text-overlap, footer intrusion, caption-inside-picture, caption-on-caption, text overflow, and a band caption burying a small/structural picture — in 2D coordinates, plus (with `--descr`) an alt-text coverage gate that confirms every picture is either given a `descr` value or marked decorative. The verifier exits non-zero on any defect, so a caption over text, off-slide, inside another picture, or overlapping another caption cannot ship silently. Source decks are preserved unmodified, and every run produces a reproducible per-deck audit CSV.
+What backs each run is the verification gate, not a track record. One gate, shared by the placer, `verify.py` and `fix_captions.py`, checks every caption for seven defect classes in 2D coordinates: text overlap, footer intrusion, caption inside a picture, caption on caption, text overflow at the real font size, a band caption burying a small picture, and off-slide. With `--descr` (automatic after `--descr-only`), an alt-text gate confirms every picture has usable alt-text or a decorative mark; a file name does not count. `verify.py` exits non-zero on any defect. Source decks are never changed, and every run writes a per-deck audit CSV.
 
-The tests are held to the same standard. `tests/mutation_check.py` injects the defects the suites exist to prevent (a caption allowed to overlap an obstacle, a hand-edited caption deleted on re-run, hand-edited or pre-existing alt-text overwritten) and requires the matching suite to go red and name the check that caught it.
+The tests are held to the same standard. `tests/mutation_check.py` injects 14 defects the suites exist to prevent (among them: a caption allowed to overlap text, an edited output rebuilt over, a file name counted as alt-text, an alt-text-only run failing its own gate, the placer and verifier disagreeing) and requires the matching suite to go red and name the check that caught it.
 
 ## License
 
@@ -204,7 +175,7 @@ MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Jake Benhart.
   author  = {Benhart, Jake},
   title   = {Captioner: pedagogical-clarity captions for PowerPoint decks},
   year    = {2026},
-  version = {0.5.0},
+  version = {0.6.0},
   url     = {https://github.com/jbenhart44/captioner}
 }
 ```
