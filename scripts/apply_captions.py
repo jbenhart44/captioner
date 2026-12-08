@@ -36,6 +36,7 @@ from _oxml_pics import iter_slide_pics, resolve_blob, guess_ext
 from _descr_writer import (
     iter_live_pic_cnvprs, decide_descr, apply_decision, derive_alt_text,
     is_decorative_marked, get_descr, load_descr_oracle, write_descr_audit,
+    load_descr_priors, effective_oracle,
     DECORATIVE_MARK,
 )
 from _descr_writer import is_autogen_descr
@@ -543,6 +544,10 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
     # that no longer matches reads as a human hand-edit (preserved).
     descr_oracle = (load_descr_oracle(audit_dir, deck)
                     if opts['write_descr'] else {})
+    # v0.6.1: what the SOURCE had at the last run, so an unchanged source on a re-run
+    # in the same folder is not mistaken for a hand edit (see effective_oracle).
+    descr_priors = (load_descr_priors(audit_dir, deck)
+                    if opts['write_descr'] else {})
     descr_rows = []
     _run_ts = datetime.datetime.now().isoformat(timespec='seconds')
 
@@ -859,7 +864,8 @@ def apply_to_deck(deck_info, captions, captioned_dir, audit_dir, style, opts):
                     _alt = (derive_alt_text(caption)
                             if (caption and not _dec_sig) else None)
                     _d_act, _d_val = decide_descr(
-                        _cur, descr_oracle.get(h), _dec_sig, _alt, _marked,
+                        _cur, effective_oracle(_cur, descr_oracle.get(h), descr_priors.get(h)),
+                        _dec_sig, _alt, _marked,
                         replace_autogen=opts['replace_autogen_descr'],
                         force_overwrite_edits=opts.get('force_overwrite_edits',
                                                        False))

@@ -389,6 +389,36 @@ def test_autogen_descr_not_counted_as_covered():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_rerun_same_folder_after_caption_edit():
+    """v0.6.1. The documented way to fix a description: edit captions.json, run again in the
+    same folder. The source still has its file-name alt-text; that must not be read as a
+    person's edit of what captioner wrote, or the file name comes back."""
+    tmp = tempfile.mkdtemp(prefix='descr_t9_')
+    try:
+        deck_path = os.path.join(tmp, 'deckH.pptx')
+        _build_deck(deck_path, [(PNG_RED, 'red.png'), (PNG_GREEN, 'Real alt text.')])
+        caps = {_h(PNG_RED): 'Photo: coffee mug on red background.',
+                _h(PNG_GREEN): 'Photo: green square artwork.'}
+        work, deck = _make_work(tmp, deck_path, caps)
+        _apply(work, '--replace-autogen-descr')
+        caps[_h(PNG_RED)] = 'Photo: red coffee mug, corrected.'
+        with open(os.path.join(work, 'captions.json'), 'w') as f:
+            json.dump({f'{deck}/{h}.png': c for h, c in caps.items()}, f)
+        _apply(work, '--replace-autogen-descr')
+        acts = _audit_actions(work, deck)
+        assert acts[_h(PNG_RED)] == 'descr-replaced-autogen', acts
+        assert acts[_h(PNG_GREEN)] == 'descr-preserved-pre-existing', acts
+        _, xml = _saved_slide_xml(work, deck)
+        assert 'descr="red coffee mug, corrected."' in xml and 'descr="red.png"' not in xml
+        assert 'descr="Real alt text."' in xml
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'verify.py'), work, '--descr'],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, f'verify after the corrected re-run rc={r.returncode}\n{r.stdout}'
+        print('  edit captions.json, re-run in the same folder: corrected alt-text, verify 0 OK')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_repeated_picture_still_gets_alt_text():
     """v0.6.0 (review Fix 9). A picture on 4+ slides gets no visible caption (template
     clutter), but appearing often is not a reason to hide it from a screen reader."""
@@ -435,5 +465,6 @@ if __name__ == '__main__':
     test_preexisting_decorative_mark_respected()
     test_verify_descr_gate()
     test_autogen_descr_not_counted_as_covered()
+    test_rerun_same_folder_after_caption_edit()
     test_repeated_picture_still_gets_alt_text()
     print('ALL DESCR TESTS PASSED')

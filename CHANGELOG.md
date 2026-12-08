@@ -4,6 +4,19 @@ All notable changes to captioner are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-07
+
+### Fixed
+
+- **Fixing a description by editing `captions.json` and running again kept the file name.** A
+  re-run in the same work folder starts from the source deck, which still carries its original
+  alt-text (often a file name). That original was compared with what captioner wrote last time,
+  read as a person's edit, and kept, so verify then failed (exit 6). Alt-text that still equals what
+  the source had at the last run is now treated as the unchanged source, so it is replaced as on the
+  first run; a person's own alt-text is still kept. Present since alt-text writing was added in
+  v0.3.0; found while building a demo. New test `test_rerun_same_folder_after_caption_edit` (fails on
+  v0.6.0, passes now) and a 15th mutant.
+
 ## [0.6.0] - 2026-12-07
 
 Fixes from an independent review of the whole tool. Exit codes and two defaults change, so this is
@@ -397,6 +410,7 @@ captions over 32 PowerPoint decks.
   workflow for WCAG 2.1 AA conformance.
 - `.ppt` legacy format is not supported (python-pptx handles `.pptx` only).
 
+[0.6.1]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.1
 [0.6.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.0
 [0.5.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.5.0
 [0.4.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.4.0

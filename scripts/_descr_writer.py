@@ -300,6 +300,40 @@ def load_descr_oracle(audit_dir, deck):
     return oracle
 
 
+def load_descr_priors(audit_dir, deck):
+    """hash -> the descr the SOURCE deck had at the last run (prior_descr column).
+
+    Every run rebuilds from the source deck, so on a re-run in the same work folder the
+    source still carries its original alt-text (often a file name), not what captioner
+    wrote. A current value equal to this prior is the source unchanged, not a hand edit
+    (v0.6.1)."""
+    priors = {}
+    p = descr_audit_path(audit_dir, deck)
+    if not os.path.exists(p):
+        return priors
+    try:
+        with open(p, encoding='utf-8', newline='') as f:
+            for r in csv.DictReader(f):
+                h = r.get('image_hash', '')
+                if h:
+                    priors[h] = r.get('prior_descr', '') or ''
+    except Exception:
+        pass
+    return priors
+
+
+def effective_oracle(current, oracle_val, prior_val):
+    """The oracle value decide_descr should see. If the picture's current alt-text is what
+    the source had at the last run (and not what captioner wrote), the source is unchanged
+    since then: decide as on a first run, so a file name is still replaceable and a
+    person's text is still kept. Otherwise the oracle stands."""
+    cur = (current or '').strip()
+    if (oracle_val is not None and prior_val is not None
+            and cur != oracle_val.strip() and cur == prior_val.strip()):
+        return None
+    return oracle_val
+
+
 def write_descr_audit(audit_dir, deck, rows, dry_run=False):
     if not rows:
         return None

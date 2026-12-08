@@ -45,23 +45,23 @@ Captioner is a **Claude Code skill**. The caption-generation step uses Claude Co
 
 ## Install
 
-Open Terminal (macOS or Linux) and run these three lines. They download the v0.6.0 release,
+Open Terminal (macOS or Linux) and run these three lines. They download the v0.6.1 release,
 install captioner into Claude Code, and check its Python packages:
 
 ```bash
-curl -L https://github.com/jbenhart44/captioner/releases/download/v0.6.0/captioner-0.6.0.zip -o captioner.zip
+curl -L https://github.com/jbenhart44/captioner/releases/download/v0.6.1/captioner-0.6.1.zip -o captioner.zip
 unzip -o captioner.zip
-bash captioner-0.6.0/install.sh
+bash captioner-0.6.1/install.sh
 ```
 
 **Where it lands:** the installer copies captioner to `~/.claude/skills/captioner` (or
 `$CLAUDE_SKILLS_DIR/captioner`). That one path is all it touches, and it prints what it will do
-before it acts. Once it finishes you can delete `captioner.zip` and the `captioner-0.6.0/` folder.
+before it acts. Once it finishes you can delete `captioner.zip` and the `captioner-0.6.1/` folder.
 
 **If it reports a missing package,** run the command it prints, which is:
 
 ```bash
-python3 -m pip install -r captioner-0.6.0/requirements.txt
+python3 -m pip install -r captioner-0.6.1/requirements.txt
 ```
 
 If pip refuses with `externally-managed-environment` (Homebrew Python, some Linux systems), add
@@ -69,7 +69,7 @@ If pip refuses with `externally-managed-environment` (Homebrew Python, some Linu
 environment and tell Claude which `python3` to use.
 
 **Windows:** not tested. Claude Code on Windows runs commands in Git Bash, where the three lines
-above should work. Without Git Bash, unzip the release, copy the `captioner-0.6.0` folder to
+above should work. Without Git Bash, unzip the release, copy the `captioner-0.6.1` folder to
 `%USERPROFILE%\.claude\skills\captioner`, and run `py -m pip install -r requirements.txt` in it.
 
 **Then restart Claude Code and use it:**
@@ -84,7 +84,7 @@ Captioner asks whether you want screen-reader alt-text, visible captions, or bot
 > **Installing with Claude Code itself?** Tell Claude: *"install captioner from
 > https://github.com/jbenhart44/captioner using the Install steps in the README."*
 
-> **Prefer git?** `git clone https://github.com/jbenhart44/captioner.git && cd captioner && git checkout v0.6.0 && bash install.sh`.
+> **Prefer git?** `git clone https://github.com/jbenhart44/captioner.git && cd captioner && git checkout v0.6.1 && bash install.sh`.
 > From a git checkout the installer links to the checkout instead of copying it, so keep the
 > folder: deleting it removes the skill.
 
@@ -162,7 +162,7 @@ first to review the audit CSV before any deck is written.
 
 What backs each run is the verification gate, not a track record. One gate, shared by the placer, `verify.py` and `fix_captions.py`, checks every caption for seven defect classes in 2D coordinates: text overlap, footer intrusion, caption inside a picture, caption on caption, text overflow at the real font size, a band caption burying a small picture, and off-slide. With `--descr` (automatic after `--descr-only`), an alt-text gate confirms every picture has usable alt-text or a decorative mark; a file name does not count. `verify.py` exits non-zero on any defect. Source decks are never changed, and every run writes a per-deck audit CSV.
 
-The tests are held to the same standard. `tests/mutation_check.py` injects 14 defects the suites exist to prevent (among them: a caption allowed to overlap text, an edited output rebuilt over, a file name counted as alt-text, an alt-text-only run failing its own gate, the placer and verifier disagreeing) and requires the matching suite to go red and name the check that caught it.
+The tests are held to the same standard. `tests/mutation_check.py` injects 15 defects the suites exist to prevent (among them: a caption allowed to overlap text, an edited output rebuilt over, a file name counted as alt-text, a corrected re-run bringing a file name back, an alt-text-only run failing its own gate, the placer and verifier disagreeing) and requires the matching suite to go red and name the check that caught it.
 
 ## License
 
@@ -175,7 +175,7 @@ MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Jake Benhart.
   author  = {Benhart, Jake},
   title   = {Captioner: pedagogical-clarity captions for PowerPoint decks},
   year    = {2026},
-  version = {0.6.0},
+  version = {0.6.1},
   url     = {https://github.com/jbenhart44/captioner}
 }
 ```
