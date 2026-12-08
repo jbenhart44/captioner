@@ -40,7 +40,8 @@ Reposition    --move {below|above|left|right|bottom}   (re-placed cleanly next t
               --nudge-x EMU --nudge-y EMU              (relative shift; +y = down)
 Restyle       --font-size PT | --font-color HEX | --italic {true|false}
               --font-name NAME | --bg-color HEX (""=transparent) | --border-color HEX
-Retext        --text "new caption wording"
+Retext        --text "new caption wording"   (also corrects the picture's alt-text when that
+              alt-text was written from the old caption; a person's own alt-text is kept)
 
   --which N        target the Nth caption on the slide (1-based, top-to-bottom). Default: all.
   --hash HEX       target only the caption whose shape-name ends with this image hash.
@@ -70,6 +71,8 @@ from pptx.enum.text import MSO_AUTO_SIZE
 
 import _geometry as G
 from _oxml_pics import iter_slide_pics, resolve_blob
+from _descr_writer import (iter_live_pic_cnvprs, derive_alt_text, get_descr, set_descr,
+                           is_decorative_marked)
 
 CAPTION_PREFIX = 'captioner_caption_'
 BAND_PREFIX    = 'captioner_capband_'
@@ -259,6 +262,8 @@ def apply_correction(slide, cap, g, slide_w, slide_h, force, dry, bg_hashes=()):
     if dry:
         if geometry_changed:
             msgs.append(f"[dry-run] would set rect ({L},{T}) {W}x{H} EMU")
+        if g.text is not None:
+            msgs.append(sync_alt_text(slide, cap['hash'], cur_text, g.text, dry=True))
         return (geometry_changed or _has_style_change(g), msgs, defect_after)
 
     # commit geometry
@@ -272,8 +277,46 @@ def apply_correction(slide, cap, g, slide_w, slide_h, force, dry, bg_hashes=()):
 
     # commit style / text
     changed_style = _apply_style_text(sh, g, msgs)
+    if g.text is not None:
+        msgs.append(sync_alt_text(slide, cap['hash'], cur_text, g.text, dry=False))
 
     return (geometry_changed or new_name != cap['name'] or changed_style, msgs, defect_after)
+
+
+def picture_cnvpr_for_hash(slide, cap_hash):
+    """The LIVE <p:cNvPr> of the picture with this image hash (a write persists on save),
+    or None. Pairs iter_slide_pics with iter_live_pic_cnvprs by position and checks the
+    pic_id, the same discipline apply_captions uses (never write a guess)."""
+    pics = iter_slide_pics(slide)
+    live = iter_live_pic_cnvprs(slide)
+    for k, pic in enumerate(pics):
+        if G.picture_hash(slide, pic.get('rid')) != cap_hash:
+            continue
+        if k < len(live) and live[k][1] is not None and live[k][2] == pic.get('pic_id'):
+            return live[k][1]
+    return None
+
+
+def sync_alt_text(slide, cap_hash, old_text, new_text, dry):
+    """v0.6.2: a --text correction also corrects the picture's alt-text, when (and only
+    when) that alt-text was written from the old caption, i.e. it equals the old caption
+    with its category prefix stripped. A person's own alt-text, a decorative mark, or no
+    alt-text at all is left as it is, and the message says why."""
+    c = picture_cnvpr_for_hash(slide, cap_hash)
+    if c is None:
+        return "alt-text: picture not found on this slide; not changed"
+    if is_decorative_marked(c):
+        return "alt-text: picture is marked decorative; not changed"
+    cur = get_descr(c).strip()
+    if not cur:
+        return "alt-text: none on this picture; not added (run apply with --write-descr for that)"
+    if cur != (derive_alt_text(old_text) or '').strip():
+        return "alt-text kept: it was not written from this caption"
+    new_alt = derive_alt_text(new_text)
+    if dry:
+        return f'[dry-run] alt-text would become "{new_alt}"'
+    set_descr(c, new_alt)
+    return f'alt-text -> "{new_alt}"'
 
 
 def _has_style_change(g):

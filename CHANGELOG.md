@@ -4,6 +4,17 @@ All notable changes to captioner are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-08
+
+### Changed
+
+- **`fix_captions.py --text` now corrects the alt-text too.** Before, it changed the caption on
+  the slide and left the picture's alt-text saying the old caption, so the two layers disagreed. The
+  alt-text is updated only when it was written from the old caption (the old caption minus its
+  category prefix). A person's own alt-text, a decorative mark, or no alt-text at all is left alone,
+  and the output says which. `--dry-run` reports what would change. Two new checks in
+  `tests/test_gate.py` (16 now) and two new mutants (17 of 17 caught).
+
 ## [0.6.1] - 2026-12-07
 
 ### Fixed
@@ -410,6 +421,7 @@ captions over 32 PowerPoint decks.
   workflow for WCAG 2.1 AA conformance.
 - `.ppt` legacy format is not supported (python-pptx handles `.pptx` only).
 
+[0.6.2]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.2
 [0.6.1]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.1
 [0.6.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.6.0
 [0.5.0]: https://github.com/jbenhart44/captioner/releases/tag/v0.5.0

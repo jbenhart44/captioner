@@ -11,6 +11,7 @@ rules, with different thresholds, and they disagreed (review Fix 6):
   3. "no matching caption" exited 4, while the docs said 2
   4. apply checked overflow at 10 pt whatever --font-size said, so it could write a caption
      verify.py then failed
+  5. (v0.6.2) `fix_captions.py --text` changed the caption but not the alt-text written from it
 
 Run:  python3 tests/test_gate.py     (exit 0 = all pass, 1 = a failure)
 """
@@ -49,6 +50,15 @@ def fresh_work(tmp: Path, name: str, *apply_flags):
     shutil.copy(FIXTURE, work / "captions.json")
     r = run("apply_captions.py", work, *apply_flags)
     return work, work / "captioned_decks" / "sample_captioned.pptx", r
+
+
+def slide_alts(deck: Path, slide_no: int):
+    """The alt-text (descr) of every picture on a slide, read from the saved file."""
+    out = []
+    for sh in Presentation(str(deck)).slides[slide_no - 1].shapes:
+        if sh.shape_type == 13:   # MSO_SHAPE_TYPE.PICTURE
+            out.append(sh._element.nvPicPr.cNvPr.get("descr", ""))
+    return out
 
 
 def shape_names(deck: Path, slide_no: int):
@@ -110,6 +120,23 @@ def main() -> int:
         check("at 48 pt apply refuses captions that would overflow (flagged, not written)",
               "flagged-self-check-overflow" in audit, audit)
         check("a caption apply writes passes verify.py (48 pt run is clean)", v5.returncode == 0, v5.stdout)
+
+        # 6. v0.6.2: fix --text corrects the alt-text too, when it was written from the caption
+        work6, deck6, _ = fresh_work(tmp, "alt", "--write-descr", "--replace-autogen-descr")
+        before6 = slide_alts(deck6, 2)
+        f6 = run("fix_captions.py", deck6, "--slide", 2, "--text", "Illustration: a red block.")
+        check("fix --text also corrects alt-text that was written from the caption",
+              before6 == ["solid red rectangle on white."] and slide_alts(deck6, 2) == ["a red block."],
+              f"{before6} -> {slide_alts(deck6, 2)}\n{f6.stdout}")
+        v6 = run("verify.py", work6, "--descr")
+        check("after that correction the deck still passes verify.py --descr", v6.returncode == 0, v6.stdout)
+
+        # ...and keeps alt-text that was not written from the caption
+        work7, deck7, _ = fresh_work(tmp, "own", "--write-descr")   # the file name is kept here
+        f7 = run("fix_captions.py", deck7, "--slide", 2, "--text", "Illustration: a red block.")
+        check("fix --text keeps alt-text that was not written from the caption",
+              slide_alts(deck7, 2) == ["red.png"] and "alt-text kept" in f7.stdout,
+              f"{slide_alts(deck7, 2)}\n{f7.stdout}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -144,7 +144,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/fix_captions.py" <work-dir>/captioned_decks
 | Resize | `--shrink-box` · `--height EMU` / `--height-in IN` · `--width EMU` / `--width-in IN` |
 | Reposition | `--move {below\|above\|left\|right\|bottom}` · `--nudge-x EMU` / `--nudge-y EMU` (+y = down). `bottom` makes it a band caption inside the picture. |
 | Restyle | `--font-size PT` · `--font-color HEX` · `--italic {true\|false}` · `--font-name NAME` · `--bg-color HEX` · `--border-color HEX` (`""` = none) |
-| Retext | `--text "new wording"` |
+| Retext | `--text "new wording"`. Also corrects the picture's alt-text when it was written from the old caption; a person's own alt-text is kept, and the output says which. |
 | Target | `--which N` (Nth caption, top to bottom) · `--hash HEX` (default: every caption on the slide) |
 | Run | `--dry-run` (preview) · `--force` (apply a refused fix) · `--no-backup` · `--verify` |
 
