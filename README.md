@@ -10,6 +10,14 @@ With `--write-descr` (opt-in), captioner also authors the OOXML `descr` attribut
 
 Each run is non-destructive (the source `.pptx` is never changed) and produces a per-deck audit CSV recording the exact action taken on every picture. A run never captions a deck twice, and never overwrites a captioned deck you have edited since (it keeps your copy and stops).
 
+## Two ways to use it
+
+- **With Claude, nothing to install.** Download [`captioner-plan-for-claude.md`](captioner-plan-for-claude.md) (the
+  "Download raw file" button), attach it and your `.pptx` to a chat at [claude.ai](https://claude.ai), and send: *Follow the
+  plan in this file for my slide deck.* Claude asks for your field, the class name and the type of class, then
+  gives you a captioned copy. The plan carries its own small script, simpler than the skill described below.
+- **With Claude Code.** [Install](#install) the skill and type `/captioner`. The rest of this page describes the skill.
+
 ## Works across every discipline
 
 Captioner was first built for engineering course decks, but it has no built-in field taxonomy — it
