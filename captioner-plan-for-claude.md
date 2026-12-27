@@ -5,19 +5,23 @@ description in two places: a caption people can see on the slide, and alt-text, 
 
 ## For you: how to use this file
 
-1. Open Claude at https://claude.ai and start a new chat.
-2. Attach two files: this one and your slide deck (`.pptx`).
-3. Send this message: **Follow the plan in this file for my slide deck.**
-4. Answer Claude's three questions: the field your slides are about, the name of the class, and the type of class.
-5. Read every caption Claude wrote, and tell Claude what to fix. Then download the new deck.
+1. Save this file to your computer. On GitHub, click the **Download raw file** button (an arrow pointing down) above the text.
+2. Open Claude at https://claude.ai and start a new chat.
+3. Attach two files: this one and your slide deck (`.pptx`, up to 30 MB). Your deck is sent to Claude, so do not use slides
+   with student records or other private information.
+4. Send this message: **Follow the plan in this file for my slide deck.**
+5. Answer Claude's three questions: the field your slides are about, the name of the class, and the type of class.
+6. Download the new deck, look through every slide, and read every caption. Tell Claude what to fix.
 
 Good to know:
 
-- Want the slides to look the same as before? Tell Claude "alt-text only".
-- To get a finished deck back, file creation must be turned on in Claude's settings. Without it, Claude gives you a table
-  of descriptions to paste into PowerPoint yourself (right-click a picture, then View Alt Text).
-- Your deck is sent to Claude. Do not attach slides with student records or other private information.
+- Want the slides to look the same as before? Tell Claude "alt-text only". Choose this too if your students use screen readers
+  and hearing the same words twice, once as alt-text and once as the caption, would get in their way.
+- A caption can give away the answer on a quiz slide. Tell Claude which slides to leave without captions.
+- No new deck? In Claude, open Settings, then Capabilities, and turn on **Code execution and file creation**. Without it,
+  Claude gives you a table of descriptions to paste into PowerPoint yourself (right-click a picture, then View Alt Text).
 - Claude can describe a picture wrongly. You know the material, so you make the final check.
+- Charts, tables and diagrams made in PowerPoint are not captioned. Claude lists them so you can describe them yourself.
 - Do you caption decks often? The Captioner skill for Claude Code does more: https://github.com/jbenhart44/captioner
 
 ---
@@ -41,14 +45,16 @@ Add captions and alt-text and change nothing else on the slides. Never change th
 
 ### Step 2. List the pictures
 
-Save the script at the end of this file as `caption.py`. It needs `python-pptx` and `Pillow`. Run:
+Save the script at the end of this file as `caption.py`, in a folder where you can write files. Copy it exactly; do not write
+your own version. It needs `python-pptx` and `Pillow`. Run:
 
 ```
 python3 caption.py list DECK.pptx work
 ```
 
-It saves each picture that needs alt-text in `work/` and writes `work/pictures.json`, with each picture's id, the text on its
-slide, and any alt-text it already has. It also lists charts, tables and diagrams that have no alt-text.
+`DECK.pptx` can be a full path to the attached file. The command saves each picture in `work/` and writes
+`work/pictures.json`, with each picture's id, the text on its slide, and any alt-text it already has. It also lists charts,
+tables, diagrams and picture-filled shapes that have no alt-text.
 
 ### Step 3. Look at each picture and write its caption
 
@@ -70,7 +76,26 @@ The same words become the caption and the alt-text. Rules:
    to the list of pictures the person should check first.
 6. Name a person, place or object only if the slide or the picture itself says who or what it is.
 7. Use `[decorative]` only for a picture with no meaning, such as a line, a bullet, a background shape or a repeated logo.
-8. If you cannot tell what a picture shows, or its image file is missing, write `[ask]`. Do not make something up.
+8. If you cannot tell what a picture shows, write `[ask]`. Do not make something up.
+9. If an image is marked `MISSING` (often an old EMF or WMF picture), look at the whole slide instead if you can turn the deck
+   into pictures, for example with LibreOffice. If you cannot see it, write `[ask]`.
+
+Four more things to put in the same file:
+
+- A chart, diagram, screenshot or picture of text often says more than 15 words can hold, and a person who cannot see it needs that
+  content. Give it a short caption and a fuller alt-text of up to 60 words:
+  `"s4-p1": {"caption": "Lab safety rules", "alt_text": "Lab safety rules: wear goggles, tie back long hair, no food or drink."}`
+  If the person later changes only the caption, keep the fuller alt-text.
+- Read each `alt_text_now` under `already_has_alt_text` and look at its picture. If the words do not describe the picture (a web
+  address, a camera file name, search text, or the wrong picture), write a new description under its id and list the id like this:
+  `"replace": ["s3-p1"]`. Tell the person which ones you replaced. If the words are good, leave them alone.
+- A picture under `already_has_alt_text` with `needs_short_caption` has alt-text too long for a caption. Write a caption of 5 to
+  15 words from that alt-text, under the picture's id. The person's alt-text stays as it is.
+- When there is no room around a picture, the script puts the caption on a strip along the picture's bottom edge. That is
+  fine for a photo and wrong for a picture with something to read there. List every chart, diagram, table, screenshot and
+  picture of text like this: `"no_strip": ["s4-p1", "s7-p2"]`.
+
+If the deck has many pictures, work through them about 20 at a time, and do not skip any.
 
 ### Step 4. Make the new deck
 
@@ -80,15 +105,15 @@ python3 caption.py apply DECK.pptx work
 
 If the person wants alt-text only, add `alt-text-only` to the end of that command.
 
-This writes `DECK_captioned.pptx` and `DECK_captioned_review.csv`. A caption goes under its picture, or above it, where the
-script finds room. If there is no room, the picture gets alt-text only, and the script says so. It keeps alt-text a person
-already wrote and uses it as the caption. It replaces alt-text that is only a file name or that Office made automatically. It
-then opens the new deck and checks it. If it reports a problem, fix `descriptions.json` and run it again. Do not hand over a
-deck with a problem.
+This writes `DECK_captioned.pptx` and `DECK_captioned_review.csv` beside the `work` folder. A caption goes under its picture, or
+above it, beside it, or on a strip along its bottom edge, wherever the script finds room. If there is no room, the picture gets
+alt-text only, and the script says so. Good alt-text that was already there is kept and used as the caption. Alt-text that is
+only a file name, or that a program made automatically, is replaced. The script then opens the new deck and checks it. If it
+reports a problem, fix `descriptions.json` and run it again. Do not hand over a deck with a problem.
 
 If you can turn the new deck into pictures (for example with LibreOffice), look at every slide that got a caption. If a
-caption covers something, add its picture to a `"no_caption"` list in `descriptions.json`, such as `"no_caption": ["s2-p1"]`,
-and run the command again.
+caption covers something, or the person asked for no caption there, add the picture to a `"no_caption"` list in
+`descriptions.json`, such as `"no_caption": ["s2-p1"]`, and run the command again. The picture still gets its alt-text.
 
 ### Step 5. Give it back
 
@@ -97,8 +122,12 @@ Reply with these parts, in this order:
 1. The new deck and the review file, to download.
 2. A table with every caption you wrote: slide number, caption, and whether it is on the slide or in the alt-text only.
 3. **Please check first:** charts, diagrams, anything you were unsure of, and every `[ask]` picture, with a question for each.
-4. Charts, tables and diagrams made in PowerPoint that still have no alt-text. The script lists them and does not change them.
-5. This sentence: "Please read every caption before you share the deck. I may have described something wrongly."
+4. Every alt-text that was replaced, with the old words and the new words. The script marks each one `replaced`.
+5. Charts, tables, diagrams and picture-filled shapes that still have no alt-text. The script lists them and does not change them.
+6. These sentences: "Please look through every slide for a caption in a bad place, and read every caption before you share the
+   deck. I may have described something wrongly."
+
+Use everyday words. Do not mention scripts, folders or picture ids to the person.
 
 Do not say that the deck is now accessible or meets a standard. Captions are one part of that. Suggest that the person run
 PowerPoint's own check: Review, then Check Accessibility.
@@ -119,7 +148,7 @@ paste. If you cannot see the pictures either, say so, and ask for screenshots of
 
 ```python
 """Captions and alt-text for a PowerPoint deck.  python3 caption.py list|apply DECK.pptx WORKDIR [alt-text-only]"""
-import csv, io, json, math, re, sys
+import csv, io, json, re, sys, textwrap
 from pathlib import Path
 from PIL import Image
 from pptx import Presentation
@@ -143,13 +172,21 @@ def state(c):
     if not text: return "missing"
     if re.fullmatch(r"[^\n]*\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)", text, re.I): return "file name"
     if re.search(r"(automatically generated|AI-generated content may be incorrect)\.?$", text, re.I): return "automatic"
-    if re.match(r"a (picture|screenshot|close-?up|group|drawing|diagram) containing\b", text, re.I): return "automatic"
+    if re.match(r"(a (picture|screenshot|close-?up|group|drawing|diagram) containing|image results? for)\b", text, re.I): return "automatic"
+    if re.fullmatch(r"(https?://|www\.)\S+", text, re.I): return "web address"
+    if " " not in text and re.search(r"\\|\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)\b", text, re.I): return "file name"
+    if re.fullmatch(r"(img|dsc[a-z]?|pxl|scan|image|picture|photo|screenshot)[_-]?\d[\w-]*", text, re.I): return "file name"    # IMG_4032
+    if re.fullmatch(r"(picture|image|photo|graphic|screen ?shot|img|dsc|logo)[\s_-]*\d*", text, re.I): return "automatic"
     return "written"
 
 def load(deck):
     prs = Presentation(deck)
     if any(is_caption(s._element) for sl in prs.slides for s in sl.shapes):
         sys.exit("PROBLEM: this deck already has these captions. Use the original deck.")
+    for sl in prs.slides:                        # some programs save positions such as 609447.5, which must be whole numbers
+        for el in sl.shapes._spTree.iter(qn("a:off"), qn("a:ext"), qn("a:chOff"), qn("a:chExt")):
+            for k, v in el.items():
+                if k in ("x", "y", "cx", "cy") and "." in v: el.set(k, str(round(float(v))))
     return prs
 
 def pictures(prs):
@@ -162,9 +199,10 @@ def slide_text(slide):                           # all text on the slide except 
              for s in slide.shapes if not is_caption(s._element) for p in s._element.iter(qn("a:p")))
     return " | ".join(t for t in texts if t)
 
-def others(prs):                                 # charts, tables, SmartArt: reported, never changed
+def others(prs):                                 # charts, tables, SmartArt, picture-filled shapes: reported, never changed
     return [{"slide": n, "name": props(g).get("name")} for n, s in enumerate(prs.slides, 1)
-            for g in s.shapes._spTree.iter(qn("p:graphicFrame")) if state(props(g)) not in ("written", "decorative")]
+            for g in s.shapes._spTree.iter(qn("p:graphicFrame"), qn("p:sp")) if state(props(g)) not in ("written", "decorative")
+            and (g.tag == qn("p:graphicFrame") or g.find(qn("p:spPr") + "/" + qn("a:blipFill")) is not None)]
 
 def save_image(slide, pic, path):                # saves the picture as it is cropped on the slide
     try:
@@ -185,7 +223,10 @@ def list_pictures(deck, work, _):
     prs = load(deck); work.mkdir(parents=True, exist_ok=True); need, keep = [], []
     for pid, n, slide, pic, c in pictures(prs):
         row = {"id": pid, "slide": n, "alt_text_now": c.get("descr") or "", "state": state(c)}
-        if row["state"] in ("written", "decorative"): keep.append(row); continue
+        if row["state"] in ("written", "decorative"):
+            if len(row["alt_text_now"].split()) > 20: row["needs_short_caption"] = True
+            if row["state"] == "written": row["image"] = save_image(slide, pic, work / f"{pid}.png")
+            keep.append(row); continue
         row["image"] = save_image(slide, pic, work / f"{pid}.png"); row["slide_text"] = slide_text(slide); need.append(row)
     out = {"needs_alt_text": need, "already_has_alt_text": keep, "charts_tables_diagrams_without_alt_text": others(prs)}
     (work / "pictures.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -204,8 +245,9 @@ def set_alt(c, text):
     ext.append(ext.makeelement("{%s}decorative" % DECOR, {"val": "1"}, nsmap={"adec": DECOR}))
 
 def text_height(text, size, width):              # estimated, in points
-    per_line = max(1, int((width - 8) / (size * 0.5)))
-    return size * 1.2 * sum(max(1, math.ceil(len(line) / per_line)) for line in text.split("\n")) + 6
+    letter = size * (0.55 if max(map(ord, text), default=0) < 0x2E80 else 1.05)      # Chinese, Japanese and Korean are wider
+    per_line = max(1, int((width - 8) / letter))
+    return size * 1.2 * sum(max(1, len(textwrap.wrap(line, per_line))) for line in text.split("\n")) + 6
 
 def taken(shape):                                # the part of the slide a shape uses: left, top, right, bottom
     if None in (shape.left, shape.top, shape.width, shape.height): return None
@@ -218,50 +260,69 @@ def taken(shape):                                # the part of the slide a shape
             h = min(h, text_height(tf.text, max(sizes, default=28), w) * 1.15)
     return l, t, l + w, t + h
 
-def add_caption(prs, slide, pid, pic, text):     # returns "" or the reason there is no caption on the slide
+def add_caption(prs, slide, pid, pic, text, band):   # returns "" or the reason there is no caption on the slide
     shapes = {s._element: s for s in slide.shapes}
     if pic not in shapes: return "inside a group"
     if shapes[pic].rotation: return "turned picture"
     W, H = prs.slide_width / 12700, prs.slide_height / 12700
     l, t, r, b = taken(shapes[pic])
     if (r - l) * (b - t) > 0.7 * W * H: return "picture fills the slide"
-    used = [x for x in (taken(s) for el, s in shapes.items() if el is not pic) if x]
-    w = min(max(r - l, 144), W - 10); x = min(max((l + r - w) / 2, 5), W - w - 5)
-    for size in (18, 16, 14, 12):
-        h = text_height(text, size, w)
-        for y in (b + 3, t - h - 3):
-            if y < 3 or y + h > H - 3 or any(x < R and x + w > L and y < B and y + h > T for L, T, R, B in used): continue
-            box = slide.shapes.add_textbox(Pt(x), Pt(y), Pt(w), Pt(h)); box.name = f"Caption {pid}"
-            box.fill.solid(); box.fill.fore_color.rgb = RGBColor(255, 255, 255)
-            tf = box.text_frame; tf.word_wrap = True
-            tf.margin_top = tf.margin_bottom = Pt(3); tf.margin_left = tf.margin_right = Pt(4)
-            para = tf.paragraphs[0]; para.alignment = PP_ALIGN.CENTER
-            run = para.add_run(); run.text = text
-            run.font.size = Pt(size); run.font.italic = True; run.font.color.rgb = RGBColor(0, 0, 0)
-            pic.addnext(box._element)            # next to its picture in the reading order
-            return ""
+    used = []
+    for el, s in shapes.items():
+        at = taken(s) if el is not pic else None
+        frame = at and at[0] <= l and at[1] <= t and at[2] >= r and at[3] >= b and not (s.has_text_frame and s.text_frame.text.strip())
+        if at and not (frame and el.tag == qn("p:sp")): used.append(at)      # an empty box behind the picture is not in the way
+    for s in [*slide.slide_layout.shapes, *slide.slide_layout.slide_master.shapes]:     # logos and footers in the design
+        at = None if s.is_placeholder else taken(s)
+        if at and (at[2] - at[0]) * (at[3] - at[1]) < 0.3 * W * H: used.append(at)
+    wide = min(max(r - l, 144), W - 10); mid = min(max((l + r - wide) / 2, 5), W - wide - 5)
+    def under_or_over(size):
+        h = text_height(text, size, wide); return [(mid, b + 3, wide, h, size), (mid, t - h - 3, wide, h, size)]
+    spots = under_or_over(18) + under_or_over(16) + under_or_over(14)
+    for size in (18, 16, 14, 12):                # beside the picture, at most five lines
+        for w in (240, 190, 150):
+            h = text_height(text, size, w)
+            if h <= size * 6 + 7: spots += [(r + 3, b - h, w, h, size), (l - w - 3, b - h, w, h, size)]
+    spots += under_or_over(12)
+    for size in (14, 12):                        # last choice: a strip along the bottom of the picture
+        h = text_height(text, size, r - l)
+        if band and r - l >= 144 and h <= 0.2 * (b - t): spots.append((l, b - h, r - l, h, size))
+    for x, y, w, h, size in spots:
+        if x < -0.1 or x + w > W + 0.1 or y < -0.1 or y + h > H + 0.1: continue
+        if any(x < R - 0.1 and x + w > L + 0.1 and y < B - 0.1 and y + h > T + 0.1 for L, T, R, B in used): continue
+        box = slide.shapes.add_textbox(Pt(x), Pt(y), Pt(w), Pt(h)); box.name = f"Caption {pid}"
+        box.fill.solid(); box.fill.fore_color.rgb = RGBColor(255, 255, 255)
+        tf = box.text_frame; tf.word_wrap = True
+        tf.margin_top = tf.margin_bottom = Pt(3); tf.margin_left = tf.margin_right = Pt(4)
+        para = tf.paragraphs[0]; para.alignment = PP_ALIGN.CENTER
+        run = para.add_run(); run.text = text
+        run.font.size = Pt(size); run.font.italic = True; run.font.color.rgb = RGBColor(0, 0, 0)
+        pic.addnext(box._element)                # next to its picture in the reading order
+        return ""
     return "no room"
 
 def apply(deck, work, visible):
     words = json.loads((work / "descriptions.json").read_text(encoding="utf-8")); skip = words.pop("no_caption", [])
-    prs = load(deck); before = [slide_text(s) for s in prs.slides]
+    no_strip, replace = words.pop("no_strip", []), words.pop("replace", []); prs = load(deck); before = [slide_text(s) for s in prs.slides]
     bad, rows, want, seen, show = [], [], {}, set(), []
     for pid, n, slide, pic, c in list(pictures(prs)):
         seen.add(pid); now, old = state(c), c.get("descr") or ""
-        if now in ("written", "decorative"):
-            rows.append([n, pid, "kept", old, old]); show.append((slide, pid, pic, old if now == "written" else "")); continue
-        text = " ".join(str(words.get(pid, "")).split())
-        if not text: bad.append(f"{pid}: no description"); continue
+        item = words.get(pid, ""); item = item if isinstance(item, dict) else {"caption": item, "alt_text": item}
+        caption, text = (" ".join(str(item.get(k, "")).split()) for k in ("caption", "alt_text"))
+        if now in ("written", "decorative") and pid not in replace:      # the person's alt-text stays
+            rows.append([n, pid, "kept", old, old]); show.append((slide, pid, pic, (caption or old) if now == "written" else "")); continue
+        if not text or not caption: bad.append(f"{pid}: no description"); continue
         if text == "[ask]": rows.append([n, pid, "ASK THE OWNER", old, ""]); continue
         if text != "[decorative]":
-            if len(text.split()) > 20: bad.append(f"{pid}: more than 20 words")
+            if len(caption.split()) > 20: bad.append(f"{pid}: caption of more than 20 words")
+            if len(text.split()) > 60: bad.append(f"{pid}: alt-text of more than 60 words")
             if re.match(r"(an? |the )?(image|picture|photo|photograph) of\b", text, re.I): bad.append(f"{pid}: starts with 'image of'")
             c.set("descr", text)
             if state(c) != "written": bad.append(f"{pid}: that is a file name, not a description")
         set_alt(c, text); want[pid] = "" if text == "[decorative]" else text
-        rows.append([n, pid, "decorative" if text == "[decorative]" else "new", old, want[pid]])
-        show.append((slide, pid, pic, want[pid]))
-    bad += [f"{k}: no picture has this id" for k in [*words, *skip] if k not in seen]
+        rows.append([n, pid, f"replaced \"{old}\"" if old else "decorative" if text == "[decorative]" else "new", old, want[pid]])
+        show.append((slide, pid, pic, caption if want[pid] else ""))
+    bad += [f"{k}: no picture has this id" for k in [*words, *skip, *no_strip, *replace] if k not in seen]
     if bad: sys.exit("PROBLEM, no deck written:\n" + "\n".join(bad))
     where = {}
     for slide, pid, pic, text in show:
@@ -270,10 +331,11 @@ def apply(deck, work, visible):
         elif pid in skip: where[pid] = "alt-text only (left off)"
         elif len(text.split()) > 20: where[pid] = "alt-text only (too long for a caption)"
         else:
-            why = add_caption(prs, slide, pid, pic, text)
+            why = add_caption(prs, slide, pid, pic, text, pid not in no_strip)
             where[pid] = f"alt-text only ({why})" if why else "on the slide"
-    rows = [r + [where.get(r[1], "none")] for r in rows]; on = sum(v == "on the slide" for v in where.values())
-    out = Path(deck).with_name(Path(deck).stem + "_captioned.pptx"); prs.save(out)
+    on = sum(v == "on the slide" for v in where.values()); said = {pid: text for _, pid, _, text in show}
+    rows = [r + [where.get(r[1], "none") + (f": {said[r[1]]}" if said.get(r[1], r[4]) != r[4] else "")] for r in rows]
+    out = work.resolve().parent / (Path(deck).stem + "_captioned.pptx"); prs.save(out)      # the deck's own folder may be read-only
     new = Presentation(out); got = {pid: (c.get("descr") or "", state(c)) for pid, _, _, _, c in pictures(new)}
     if [slide_text(s) for s in new.slides] != before: bad.append("the slide text changed")
     for pid, text in want.items():
