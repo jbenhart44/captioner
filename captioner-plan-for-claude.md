@@ -12,6 +12,8 @@ description in two places: a caption people can see on the slide, and alt-text, 
 4. Send this message: **Follow the plan in this file for my slide deck.**
 5. Answer Claude's three questions: the field your slides are about, the name of the class, and the type of class.
 6. Download the new deck, look through every slide, and read every caption. Tell Claude what to fix.
+7. Move captions by hand last. Each time Claude fixes something, it makes a new copy from your original deck, so changes you
+   made in an earlier copy are not in it.
 
 Good to know:
 
@@ -38,6 +40,8 @@ Add captions and alt-text and change nothing else on the slides. Never change th
   1. What field or subject are your slides about? (for example biology, art history or civil engineering)
   2. What is the name of the class?
   3. What type of class is it? (for example an introductory lecture, a lab, a graduate seminar or an online course)
+- Under the questions, add this line: "I will put captions on the slides and in the alt-text. If you want alt-text only, tell me."
+  It is not a fourth question. If they do not mention it, put captions on the slides.
 - Do not ask for something the person already told you. If they do not want to answer, go on without it.
 - Use the answers in every caption. The field and class tell you which words to use. The type of class tells you how
   technical to be: everyday words for an introductory class, the field's own terms for an advanced one.
@@ -53,12 +57,13 @@ python3 caption.py list DECK.pptx work
 ```
 
 `DECK.pptx` can be a full path to the attached file. The command saves each picture in `work/` and writes
-`work/pictures.json`, with each picture's id, the text on its slide, and any alt-text it already has. It also lists charts,
+`work/pictures.json`, with each picture's id, the text and speaker notes of its slide, and any alt-text it already has. It also lists charts,
 tables, diagrams and picture-filled shapes that have no alt-text.
 
 ### Step 3. Look at each picture and write its caption
 
-Open every image file listed under `needs_alt_text` and look at it. Do not guess from the file name or the slide text alone.
+Open every image file listed under `needs_alt_text` and look at it. Do not guess from the file name, the slide text or the speaker notes alone. Speaker notes can help you know what a picture is, but
+students may never see them: do not put an answer, a private remark or a web address from the notes in a caption or alt-text.
 Write `work/descriptions.json`:
 
 ```
@@ -74,7 +79,9 @@ The same words become the caption and the alt-text. Rules:
 4. If words in the picture matter, include them.
 5. For a chart or diagram saved as a picture, say what it shows. Do not state a number unless you can read it clearly. Add it
    to the list of pictures the person should check first.
-6. Name a person, place or object only if the slide or the picture itself says who or what it is.
+6. Name a person only if the slide, its speaker notes or words in the picture say who it is. Never name a person from their
+   face or looks. You may name a well-known place or thing that you clearly recognize, such as Africa on a globe or the Eiffel
+   Tower. If you are not sure, describe it without a name.
 7. Use `[decorative]` only for a picture with no meaning, such as a line, a bullet, a background shape or a repeated logo.
 8. If you cannot tell what a picture shows, write `[ask]`. Do not make something up.
 9. If an image is marked `MISSING` (often an old EMF or WMF picture), look at the whole slide instead if you can turn the deck
@@ -86,10 +93,10 @@ Four more things to put in the same file:
   content. Give it a short caption and a fuller alt-text of up to 60 words:
   `"s4-p1": {"caption": "Lab safety rules", "alt_text": "Lab safety rules: wear goggles, tie back long hair, no food or drink."}`
   If the person later changes only the caption, keep the fuller alt-text.
-- Read each `alt_text_now` under `already_has_alt_text` and look at its picture. If the words do not describe the picture (a web
+- Read each `alt_text_now` under `already_has_alt_text` and look at its picture and its slide's text. If the words do not describe the picture (a web
   address, a camera file name, search text, or the wrong picture), write a new description under its id and list the id like this:
   `"replace": ["s3-p1"]`. Tell the person which ones you replaced. If the words are good, leave them alone.
-- A picture under `already_has_alt_text` with `needs_short_caption` has alt-text too long for a caption. Write a caption of 5 to
+- A picture under `already_has_alt_text` with `needs_short_caption` has alt-text of more than 15 words. Write a caption of 5 to
   15 words from that alt-text, under the picture's id. The person's alt-text stays as it is.
 - When there is no room around a picture, the script puts the caption on a strip along the picture's bottom edge. That is
   fine for a photo and wrong for a picture with something to read there. List every chart, diagram, table, screenshot and
@@ -134,7 +141,9 @@ PowerPoint's own check: Review, then Check Accessibility.
 
 ### Step 6. Fix what the person asks for
 
-Change those entries in `work/descriptions.json`, run the `apply` command again, and give back the new deck.
+Change those entries in `work/descriptions.json`, run the `apply` command again, and give back the new deck. Tell the person that
+this is a new copy made from the original deck, so anything they moved or changed by hand in an earlier copy is not in it. Ask
+them to finish their changes here first and move captions by hand last.
 
 ### If you cannot create files
 
@@ -199,6 +208,10 @@ def slide_text(slide):                           # all text on the slide except 
              for s in slide.shapes if not is_caption(s._element) for p in s._element.iter(qn("a:p")))
     return " | ".join(t for t in texts if t)
 
+def notes(slide):                                # speaker notes, shortened if they are very long
+    box = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+    return " ".join(box.text.split())[:1500] if box is not None else ""
+
 def others(prs):                                 # charts, tables, SmartArt, picture-filled shapes: reported, never changed
     return [{"slide": n, "name": props(g).get("name")} for n, s in enumerate(prs.slides, 1)
             for g in s.shapes._spTree.iter(qn("p:graphicFrame"), qn("p:sp")) if state(props(g)) not in ("written", "decorative")
@@ -222,12 +235,12 @@ def save_image(slide, pic, path):                # saves the picture as it is cr
 def list_pictures(deck, work, _):
     prs = load(deck); work.mkdir(parents=True, exist_ok=True); need, keep = [], []
     for pid, n, slide, pic, c in pictures(prs):
-        row = {"id": pid, "slide": n, "alt_text_now": c.get("descr") or "", "state": state(c)}
+        row = {"id": pid, "slide": n, "alt_text_now": c.get("descr") or "", "state": state(c), "slide_text": slide_text(slide), "speaker_notes": notes(slide)}
         if row["state"] in ("written", "decorative"):
-            if len(row["alt_text_now"].split()) > 20: row["needs_short_caption"] = True
+            if len(row["alt_text_now"].split()) > 15: row["needs_short_caption"] = True
             if row["state"] == "written": row["image"] = save_image(slide, pic, work / f"{pid}.png")
             keep.append(row); continue
-        row["image"] = save_image(slide, pic, work / f"{pid}.png"); row["slide_text"] = slide_text(slide); need.append(row)
+        row["image"] = save_image(slide, pic, work / f"{pid}.png"); need.append(row)
     out = {"needs_alt_text": need, "already_has_alt_text": keep, "charts_tables_diagrams_without_alt_text": others(prs)}
     (work / "pictures.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(out, indent=1, ensure_ascii=False))
