@@ -1,7 +1,8 @@
 # Captioner plan for Claude: caption the pictures in a slide deck
 
 This file tells Claude how to caption your PowerPoint deck and give you back a new copy. Each picture gets a short
-description in two places: a caption people can see on the slide, and alt-text, which a screen reader says aloud.
+description, and you choose where it goes: in the alt-text, which a screen reader says aloud, in a caption people can see on the
+slide, or both.
 
 ## For you: how to use this file
 
@@ -10,7 +11,8 @@ description in two places: a caption people can see on the slide, and alt-text, 
 3. Attach two files: this one and your slide deck (`.pptx`, up to 30 MB). Your deck is sent to Claude, so do not use slides
    with student records or other private information.
 4. Send this message: **Follow the plan in this file for my slide deck.**
-5. Answer Claude's three questions: the field your slides are about, the name of the class, and the type of class.
+5. Answer Claude's three questions: the field your slides are about, the name of the class, and whether you want alt-text, captions
+   on the slides, or both.
 6. Download the new deck, look through every slide, and read every caption. Tell Claude what to change, in your own words: what a
    caption says, which side of the picture it is on, its text size, its text color, or whether it is on the slide at all.
 7. Make changes by hand last. Each time Claude changes something, it makes a new copy from your original deck, so changes you
@@ -18,8 +20,9 @@ description in two places: a caption people can see on the slide, and alt-text, 
 
 Good to know:
 
-- Want the slides to look the same as before? Tell Claude "alt-text only". Choose this too if your students use screen readers
-  and hearing the same words twice, once as alt-text and once as the caption, would get in their way.
+- Want the slides to look the same as before? Choose alt-text. Choose it too if your students use screen readers and hearing the
+  same words twice, once as alt-text and once as the caption, would get in their way.
+- If you choose captions without alt-text, pictures that have no alt-text stay that way, and PowerPoint's own check will list them.
 - A caption can give away the answer on a quiz slide. Tell Claude which slides to leave without captions.
 - No new deck? In Claude, open Settings, then Capabilities, and turn on **Code execution and file creation**. Without it,
   Claude gives you a table of descriptions to paste into PowerPoint yourself (right-click a picture, then View Alt Text).
@@ -40,12 +43,13 @@ Add captions and alt-text and change nothing else on the slides. Never change th
 - Ask these three questions together in one message, then stop and wait for the answers:
   1. What field or subject are your slides about? (for example biology, art history or civil engineering)
   2. What is the name of the class?
-  3. What type of class is it? (for example an introductory lecture, a lab, a graduate seminar or an online course)
-- Under the questions, add this line: "I will put captions on the slides and in the alt-text. If you want alt-text only, tell me."
-  It is not a fourth question. If they do not mention it, put captions on the slides.
+  3. Do you want alt-text, captions on the slides, or both? (Alt-text is what a screen reader says aloud, and the slides look the
+     same as before. Captions are words on the slide that everyone can see.)
+- If they do not answer question 3, do both, and say so. If they choose captions only, do that, and say once that pictures without
+  alt-text stay that way and PowerPoint's own check will list them.
 - Do not ask for something the person already told you. If they do not want to answer, go on without it.
-- Use the answers in every caption. The field and class tell you which words to use. The type of class tells you how
-  technical to be: everyday words for an introductory class, the field's own terms for an advanced one.
+- Use the answers in every caption. The field and class tell you which words to use. Be as technical as the slides
+  are: everyday words for an introductory class, the field's own terms for an advanced one.
 - If you cannot run code or create files here, go to **If you cannot create files** near the end.
 
 ### Step 2. List the pictures
@@ -111,7 +115,8 @@ If the deck has many pictures, work through them about 20 at a time, and do not 
 python3 caption.py apply DECK.pptx work
 ```
 
-If the person wants alt-text only, add `alt-text-only` to the end of that command.
+For both, use the command as it is. If the person chose alt-text, add `alt-text-only` to the end. If they chose captions, add
+`captions-only` to the end: no alt-text in the deck changes.
 
 This writes `DECK_captioned.pptx` and `DECK_captioned_review.csv` beside the `work` folder. A caption goes under its picture, or
 above it, beside it, or on a strip along its bottom edge, wherever the script finds room. If there is no room, the picture gets
@@ -133,6 +138,7 @@ Reply with these parts, in this order:
 3. **Please check first:** charts, diagrams, anything you were unsure of, and every `[ask]` picture, with a question for each.
 4. Every alt-text that was replaced, with the old words and the new words. The script marks each one `replaced`.
 5. Charts, tables, diagrams and picture-filled shapes that still have no alt-text. The script lists them and does not change them.
+   With captions only, also give the slides whose pictures have no alt-text, which the script lists too.
 6. These sentences: "Please look through every slide for a caption in a bad place, and read every caption before you share the
    deck. I may have described something wrongly. Tell me anything you want changed: what a caption says, which side of the
    picture it is on, its text size or color, or whether it is on the slide at all."
@@ -144,8 +150,8 @@ PowerPoint's own check: Review, then Check Accessibility.
 
 ### Step 6. Change what the person asks for
 
-Change `work/descriptions.json`, run the `apply` command again (with `alt-text-only` on the end if the person chose that), and give
-back the new deck. Keep every change they asked for earlier in the file, with the newest request last in `"style"`, because each
+Change `work/descriptions.json`, run the `apply` command again (with `alt-text-only` or `captions-only` on the end if the person chose
+that), and give back the new deck. Keep every change they asked for earlier in the file, with the newest request last in `"style"`, because each
 run starts from the original deck.
 
 | The person wants | What to change in `descriptions.json` |
@@ -180,7 +186,7 @@ earlier copy is not in it. Ask them to finish their changes here first and make 
 
 ### If you cannot create files
 
-Ask the same three questions. Look at the pictures in the deck and give the person a table: slide number, which picture,
+Ask the first two questions. Look at the pictures in the deck and give the person a table: slide number, which picture,
 caption. Use the same rules. Tell them how to add each one as alt-text: right-click the picture, choose View Alt Text, and
 paste. If you cannot see the pictures either, say so, and ask for screenshots of the slides.
 
@@ -189,7 +195,7 @@ paste. If you cannot see the pictures either, say so, and ask for screenshots of
 ## The script: `caption.py`
 
 ```python
-"""Captions and alt-text for a PowerPoint deck.  python3 caption.py list|apply DECK.pptx WORKDIR [alt-text-only]"""
+"""Captions and alt-text for a PowerPoint deck.  python3 caption.py list|apply DECK.pptx WORKDIR [alt-text-only|captions-only]"""
 import csv, io, json, re, sys, textwrap
 from pathlib import Path
 from PIL import Image
@@ -377,10 +383,12 @@ def changes(last, now):
         else: what = ", ".join(w for w, x, y in zip(("", "moved", f"{a[2]:g} pt is now {b[2]:g} pt", "new color", "new words"), a, b) if x != y)
         yield f"slide {(b or a)[0]} | {pid} | {what}"
 
-def apply(deck, work, visible):
+def apply(deck, work, mode):                     # mode: both, alt-text-only or captions-only
     words = json.loads((work / "descriptions.json").read_text(encoding="utf-8")); skip = words.pop("no_caption", [])
     no_strip, replace, style = words.pop("no_strip", []), words.pop("replace", []), words.pop("style", {}); prs = load(deck)
-    before = [slide_text(s) for s in prs.slides]; every = style.get("all", {})
+    before = [slide_text(s) for s in prs.slides]; every = style.get("all", {}); set_words = mode != "captions-only"
+    def alts(p): return {pid: (c.get("descr") or "", state(c)) for pid, _, _, _, c in pictures(p)}
+    first = alts(prs)
     bad, rows, want, seen, show = [p for k, s in style.items() for p in style_problems(k, s)], [], {}, set(), []
     for pid, n, slide, pic, c in list(pictures(prs)):
         seen.add(pid); now, old = state(c), c.get("descr") or ""
@@ -394,17 +402,17 @@ def apply(deck, work, visible):
             if len(caption.split()) > 20: bad.append(f"{pid}: caption of more than 20 words")
             if len(text.split()) > 60: bad.append(f"{pid}: alt-text of more than 60 words")
             if re.match(r"(an? |the )?(image|picture|photo|photograph) of\b", text, re.I): bad.append(f"{pid}: starts with 'image of'")
-            c.set("descr", text)
-            if state(c) != "written": bad.append(f"{pid}: that is a file name, not a description")
+            if state(c.makeelement(c.tag, {"descr": text})) != "written": bad.append(f"{pid}: that is a file name, not a description")
+        show.append((slide, pid, pic, caption if text != "[decorative]" else ""))
+        if not set_words: rows.append([n, pid, "alt-text not changed", old, old]); continue
         set_alt(c, text); want[pid] = "" if text == "[decorative]" else text
         rows.append([n, pid, f"replaced \"{old}\"" if old else "decorative" if text == "[decorative]" else "new", old, want[pid]])
-        show.append((slide, pid, pic, caption if want[pid] else ""))
     bad += [f"{k}: no picture has this id" for k in [*words, *skip, *no_strip, *replace, *(k for k in style if k != "all")] if k not in seen]
     if bad: sys.exit("PROBLEM, no deck written:\n" + "\n".join(bad))
     where, moved = {}, []
     for slide, pid, pic, text in show:
         if not text: where[pid] = "none (decorative)"
-        elif not visible: where[pid] = "alt-text only (asked for)"
+        elif mode == "alt-text-only": where[pid] = "alt-text only (asked for)"
         elif pid in skip: where[pid] = "alt-text only (left off)"
         elif len(text.split()) > 20: where[pid] = "alt-text only (too long for a caption)"
         else:
@@ -414,12 +422,14 @@ def apply(deck, work, visible):
     for slide, pid, pic, text in 2 * moved:      # then only the ones the person asked about, one at a time, so no other caption moves
         for s in [s for s in slide.shapes if s.name == f"Caption {pid}"]: s._element.getparent().remove(s._element)
         own = style[pid]; where[pid] = add_caption(prs, slide, pid, pic, text, pid not in no_strip or own.get("place") == "strip", {**every, **own})
+    if not set_words: where = {pid: v.replace("alt-text only", "no caption") for pid, v in where.items()}
     on = sum(v.startswith("on the slide") for v in where.values()); said = {pid: text for _, pid, _, text in show}
     rows = [r + [where.get(r[1], "none") + (f": {said[r[1]]}" if said.get(r[1], r[4]) != r[4] else "")] for r in rows]
     out = work.resolve().parent / (Path(deck).stem + "_captioned.pptx")      # the deck's own folder may be read-only
     last = captions(Presentation(out)) if out.exists() else None; prs.save(out)
-    new = Presentation(out); got = {pid: (c.get("descr") or "", state(c)) for pid, _, _, _, c in pictures(new)}
+    new = Presentation(out); got = alts(new)
     if [slide_text(s) for s in new.slides] != before: bad.append("the slide text changed")
+    if not set_words and got != first: bad.append("alt-text changed")
     for pid, text in want.items():
         if got[pid] != (text, "written" if text else "decorative"): bad.append(f"{pid}: alt-text was not saved")
     if sum(bool(is_caption(s._element)) for sl in new.slides for s in sl.shapes) != on: bad.append("a caption is missing")
@@ -429,10 +439,11 @@ def apply(deck, work, visible):
     print(f"Wrote {out.name}. Checked: alt-text set on {len(want)} pictures, {on} captions on slides, your own text unchanged.")
     for r in rows: print(f"slide {r[0]} | {r[1]} | {r[2]} | {r[4]} | caption: {r[5]}")
     print("Charts, tables and diagrams without alt-text:", others(new) or "none")
+    if not set_words: print("Slides with a picture that has no alt-text:", sorted({n for pid, n, _, _, _ in pictures(new) if got[pid][1] not in ("written", "decorative")}) or "none")
     if last is not None: print("CHANGED since the last copy:", *(list(changes(last, captions(new))) or ["nothing"]), sep="\n")
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if len(a) not in (3, 4) or a[0] not in ("list", "apply") or a[3:] not in ([], ["alt-text-only"]): sys.exit(__doc__)
-    {"list": list_pictures, "apply": apply}[a[0]](a[1], Path(a[2]), len(a) == 3)
+    if len(a) not in (3, 4) or a[0] not in ("list", "apply") or a[3:] not in ([], ["alt-text-only"], ["captions-only"]): sys.exit(__doc__)
+    {"list": list_pictures, "apply": apply}[a[0]](a[1], Path(a[2]), (a[3:] or ["both"])[0])
 ```

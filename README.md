@@ -14,8 +14,8 @@ Each run is non-destructive (the source `.pptx` is never changed) and produces a
 
 - **With Claude, nothing to install.** Download [`captioner-plan-for-claude.md`](captioner-plan-for-claude.md) (the
   "Download raw file" button), attach it and your `.pptx` to a chat at [claude.ai](https://claude.ai), and send: *Follow the
-  plan in this file for my slide deck.* Claude asks for your field, the class name and the type of class, then
-  gives you a captioned copy. The plan carries its own small script, simpler than the skill described below.
+  plan in this file for my slide deck.* Claude asks for your field, the class name, and whether you want alt-text,
+  captions on the slides, or both, then gives you a new copy. The plan carries its own small script, simpler than the skill described below.
 - **With Claude Code.** [Install](#install) the skill and type `/captioner`. The rest of this page describes the skill.
 
 ## Works across every discipline
